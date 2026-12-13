@@ -146,9 +146,11 @@ button:focus-visible { outline: 2px solid var(--sep-strong); outline-offset: 2px
 .tabular { font-variant-numeric: tabular-nums; }
 .hidden { display: none !important; }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(120, 120, 128, 0.25); border-radius: 99px; }
+@media (min-width: 761px) {
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(120, 120, 128, 0.25); border-radius: 99px; }
+}
 
 /* ==========================================================================
    Liquid Glass Floating Controls (Optical Rim + Fluid Caustic Pool)
@@ -486,11 +488,47 @@ body.sidebar-hidden .sidebar {
   padding: 4px 28px 104px;
 }
 
-/* Crisp view switch entrance (settles to transform: none so text stays razor-sharp) */
+.ios-status-cap { display: none; }
+.sheet-grabber { display: none; }
+
+/* Directional Apple Spatial View Transitions (settle to transform: none so text stays 3x Retina sharp) */
 .view-enter {
-  animation: viewReveal 200ms var(--spring) both;
+  animation: viewReveal 310ms var(--spring);
 }
+.view-slide-right {
+  animation: viewSlideRight 320ms var(--spring);
+}
+.view-slide-left {
+  animation: viewSlideLeft 320ms var(--spring);
+}
+.view-enter > *,
+.view-slide-right > *,
+.view-slide-left > * {
+  animation: sectionCascade 240ms var(--spring) backwards;
+}
+.view-enter > *:nth-child(2),
+.view-slide-right > *:nth-child(2),
+.view-slide-left > *:nth-child(2) { animation-delay: 20ms; }
+.view-enter > *:nth-child(3),
+.view-slide-right > *:nth-child(3),
+.view-slide-left > *:nth-child(3) { animation-delay: 40ms; }
+.view-enter > *:nth-child(4),
+.view-slide-right > *:nth-child(4),
+.view-slide-left > *:nth-child(4) { animation-delay: 60ms; }
+
 @keyframes viewReveal {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes viewSlideRight {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes viewSlideLeft {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes sectionCascade {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
@@ -1231,7 +1269,7 @@ html[data-theme="dark"] .tt-block.lg-hot {
 }
 
 /* ==========================================================================
-   Compact Window & iPhone Safari / Home Screen PWA Layout
+   Compact Window & iPhone iOS 26 / Apple Music Liquid Glass Mobile UI
    ========================================================================== */
 .mobile-only { display: none !important; }
 body.web-mode .desktop-only { display: none !important; }
@@ -1249,28 +1287,129 @@ body.compact-mode .search-pill { height: 46px; }
 body.compact-mode .fab { width: 46px; height: 46px; }
 
 @media (max-width: 760px) {
-  .shell { height: 100dvh; }
-  .main { height: 100dvh; }
-  .desktop-only { display: none !important; }
-  .mobile-only { display: inline-flex !important; }
-  .page-title { display: none; }
-  #compactSwitcher { display: inline-flex !important; }
-  #compactSwitcher .seg-btn { padding: 0 13px; font-size: 13px; }
-
-  .topbar {
-    height: calc(56px + env(safe-area-inset-top));
-    padding: env(safe-area-inset-top) 14px 0;
-    grid-template-columns: 44px 1fr 44px;
-    background: var(--bg);
+  /* 1. Single Unambiguous Native Document Scroller + Fixed Opaque Top Header:
+     Qualifies 100% for WebKit's FixedContainerEdges opaque sampler to eliminate iOS 26 PWA top blur */
+  html {
+    height: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
+    background-color: var(--bg);
   }
-  /* Keep top controls crisp 3x Retina on iOS Safari without nested backdrop-filter raster blur */
+  body {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: visible;
+    -webkit-tap-highlight-color: transparent;
+    background-color: var(--bg);
+  }
+  html.sheet-locked,
+  body.sheet-locked {
+    overflow: hidden !important;
+  }
+
+  .ios-status-cap {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: max(env(safe-area-inset-top, 0px), 14px);
+    background-color: var(--bg);
+    z-index: 34;
+  }
+
+  .shell {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+  .main {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-height: 100dvh;
+    padding-top: calc(52px + env(safe-area-inset-top, 0px));
+    overflow: visible;
+  }
+
+  .desktop-only,
+  .desktop-dock,
+  .page-title,
+  #compactSwitcher {
+    display: none !important;
+  }
+  .mobile-only { display: inline-flex !important; }
+  div.ios-large-header.mobile-only,
+  div.ios-bottom-chrome.mobile-only,
+  div.sheet-grabber.mobile-only,
+  span.mobile-inline-title.mobile-only {
+    display: block !important;
+  }
+
+  /* 2. Pinned Opaque 3x Retina Top Navigation Bar + Apple Music Large-Title Collapse
+     (position: fixed; top: 0; 100% width; >=52px height; solid opaque bg; zero backdrop-filter) */
+  .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    z-index: 35;
+    height: calc(52px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 16px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background-color: var(--bg);
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    border-bottom: 0.5px solid transparent;
+    transition: border-color 180ms ease;
+  }
+  body.mobile-scrolled .topbar {
+    border-bottom-color: var(--sep);
+  }
+  .top-left, .top-right { gap: 8px; position: relative; z-index: 2; }
+  .top-center { display: none; }
+
+  .mobile-inline-title {
+    position: absolute;
+    left: 64px;
+    right: 96px;
+    bottom: 16px;
+    line-height: 20px;
+    text-align: center;
+    font-size: 16.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 1;
+    transition: opacity 180ms ease;
+  }
+  body.mobile-scrolled .mobile-inline-title {
+    opacity: 1;
+  }
+  body.mobile-scrolled .mobile-course-pill {
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .topbar .circle-btn,
   .week-bar .pill-btn,
   .week-bar .stepper {
     background: var(--card);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
   }
   html[data-theme="dark"] .topbar .circle-btn,
   html[data-theme="dark"] .week-bar .pill-btn,
@@ -1278,29 +1417,87 @@ body.compact-mode .fab { width: 46px; height: 46px; }
     background: var(--card);
     box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   }
-  .top-center { justify-content: center; }
 
-  /* Slide-over iPhone left sidebar */
+  .mobile-course-pill {
+    height: 36px;
+    padding: 0 13px;
+    border-radius: 999px;
+    background: var(--card);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07), 0 0 0 0.5px rgba(0, 0, 0, 0.05);
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--ink);
+    max-width: 176px;
+    transition: transform 140ms var(--spring), opacity 160ms ease;
+  }
+  html[data-theme="dark"] .mobile-course-pill {
+    box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  }
+  .mobile-course-pill:active { transform: scale(0.95); }
+  .mobile-course-pill #mobileCourseLabel {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mobile-course-pill svg { width: 14px; height: 14px; color: var(--ink-2); flex-shrink: 0; }
+
+  .ios-large-header {
+    padding: 6px 18px 10px;
+    background-color: var(--bg);
+  }
+  .ios-large-sub {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+    letter-spacing: 0.01em;
+    margin-bottom: 2px;
+  }
+  .ios-large-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .ios-large-title {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 31px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    color: var(--ink);
+  }
+  .ios-reset-course {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--accent);
+    padding: 4px 2px;
+    flex-shrink: 0;
+  }
+
+  /* 3. Slide-over Liquid Glass Course Navigation Sheet */
   .sidebar {
     position: fixed;
     top: 0;
     left: 0;
     bottom: 0;
-    width: min(296px, 84vw);
-    z-index: 45;
-    padding-top: calc(18px + env(safe-area-inset-top));
-    padding-bottom: calc(16px + env(safe-area-inset-bottom));
+    width: min(300px, 84vw);
+    z-index: 48;
+    padding-top: calc(18px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
     background: var(--glass-sheet);
-    -webkit-backdrop-filter: saturate(200%) blur(28px);
-    backdrop-filter: saturate(200%) blur(28px);
+    -webkit-backdrop-filter: saturate(210%) blur(32px);
+    backdrop-filter: saturate(210%) blur(32px);
     box-shadow: var(--glass-sheet-shadow);
     border-right: none;
-    border-radius: 0 24px 24px 0;
+    border-radius: 0 26px 26px 0;
     margin-left: 0 !important;
-    transform: translateX(-108%);
+    transform: translateX(-106%);
     opacity: 1 !important;
     pointer-events: none;
-    transition: transform 280ms var(--spring);
+    transition: transform 320ms var(--spring);
   }
   body.mobile-side-open .sidebar {
     transform: none;
@@ -1308,18 +1505,211 @@ body.compact-mode .fab { width: 46px; height: 46px; }
   }
 
   .viewport {
-    padding: 6px 14px calc(104px + env(safe-area-inset-bottom));
-    -webkit-overflow-scrolling: touch;
+    height: auto;
+    overflow: visible;
+    padding: 2px 16px calc(116px + env(safe-area-inset-bottom, 0px));
   }
-  .dock { bottom: calc(14px + env(safe-area-inset-bottom)); }
-  .dock-inner { width: calc(100% - 28px); gap: 10px; }
-  .search-pill { height: 48px; }
-  .fab { width: 50px; height: 50px; }
-  .toast-stack { bottom: calc(76px + env(safe-area-inset-bottom)); }
+
+  /* 4. Apple Music / iOS 26 Floating Liquid Glass Bottom Tab Capsule + Detached Orb */
+  .ios-bottom-chrome {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 30;
+    padding: 16px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+    pointer-events: none;
+    background: linear-gradient(to top, rgba(242, 242, 247, 0.48) 18%, rgba(242, 242, 247, 0) 100%);
+  }
+  html[data-theme="dark"] .ios-bottom-chrome {
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.52) 18%, rgba(0, 0, 0, 0) 100%);
+  }
+
+  .ios-search-tray {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+    animation: searchTrayIn 240ms var(--spring) both;
+  }
+  @keyframes searchTrayIn {
+    from { opacity: 0; transform: translateY(10px) scale(0.97); }
+    to { opacity: 1; transform: none; }
+  }
+  .ios-glass-search {
+    flex: 1;
+    height: 46px;
+    border-radius: 23px;
+    padding: 0 12px 0 15px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(248, 249, 252, 0.70));
+    -webkit-backdrop-filter: saturate(210%) blur(28px);
+    backdrop-filter: saturate(210%) blur(28px);
+    box-shadow:
+      inset 0 1.5px 0.5px rgba(255, 255, 255, 0.98),
+      inset 0 -0.5px 0 rgba(255, 255, 255, 0.45),
+      0 0 0 0.5px rgba(0, 0, 0, 0.08),
+      0 10px 28px rgba(0, 0, 0, 0.12);
+  }
+  html[data-theme="dark"] .ios-glass-search {
+    background: linear-gradient(180deg, rgba(48, 48, 54, 0.82), rgba(30, 30, 34, 0.74));
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.26),
+      inset 0 -0.5px 0 rgba(0, 0, 0, 0.5),
+      0 0 0 0.5px rgba(255, 255, 255, 0.12),
+      0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .ios-glass-search > svg { width: 17px; height: 17px; color: var(--ink-2); flex-shrink: 0; }
+  .ios-glass-search input {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    border: none;
+    background: transparent;
+    outline: none;
+    font-size: 15.5px;
+  }
+  .ios-glass-search input::placeholder { color: var(--ink-3); }
+  .ios-search-cancel {
+    height: 44px;
+    padding: 0 12px;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+
+  .ios-tabbar-row {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .ios-tabbar {
+    position: relative;
+    flex: 1;
+    height: 60px;
+    padding: 4px;
+    border-radius: 30px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    align-items: center;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(244, 246, 252, 0.54) 100%);
+    -webkit-backdrop-filter: saturate(230%) blur(32px);
+    backdrop-filter: saturate(230%) blur(32px);
+    box-shadow:
+      inset 0 1.5px 0.5px rgba(255, 255, 255, 0.98),
+      inset 0 -1px 0.5px rgba(210, 228, 255, 0.55),
+      0 0 0 0.5px rgba(0, 0, 0, 0.07),
+      0 14px 36px rgba(0, 0, 0, 0.13),
+      0 3px 10px rgba(0, 0, 0, 0.05);
+  }
+  html[data-theme="dark"] .ios-tabbar {
+    background: linear-gradient(180deg, rgba(46, 46, 52, 0.68) 0%, rgba(24, 24, 28, 0.58) 100%);
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.30),
+      inset 0 -1px 0.5px rgba(160, 205, 255, 0.14),
+      0 0 0 0.5px rgba(255, 255, 255, 0.12),
+      0 16px 40px rgba(0, 0, 0, 0.66);
+  }
+
+  /* Sliding Refractive Liquid Glass Pill Lens */
+  .ios-tab-pill {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    left: 4px;
+    width: calc((100% - 8px) / 4);
+    border-radius: 26px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 255, 255, 0.82) 100%);
+    box-shadow:
+      inset 0 1px 0 #ffffff,
+      0 2px 10px rgba(0, 0, 0, 0.09),
+      0 0 0 0.5px rgba(0, 0, 0, 0.04);
+    pointer-events: none;
+    z-index: 0;
+    transition: left 330ms cubic-bezier(0.26, 1.08, 0.34, 1), width 330ms cubic-bezier(0.26, 1.08, 0.34, 1);
+  }
+  html[data-theme="dark"] .ios-tab-pill {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.13) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.34),
+      0 2px 10px rgba(0, 0, 0, 0.38);
+  }
+  .ios-tab-pill.morph {
+    animation: liquidPillMorph 340ms cubic-bezier(0.26, 1.14, 0.36, 1);
+  }
+  @keyframes liquidPillMorph {
+    0% { transform: scale(1, 1); }
+    38% { transform: scale(1.09, 0.93); }
+    100% { transform: scale(1, 1); }
+  }
+
+  .ios-tab {
+    position: relative;
+    z-index: 1;
+    height: 52px;
+    border-radius: 26px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    color: var(--ink-2);
+    font-size: 10.5px;
+    font-weight: 500;
+    transition: color 180ms ease, transform 140ms var(--spring);
+  }
+  .ios-tab svg {
+    width: 21px;
+    height: 21px;
+    transition: transform 220ms var(--spring-pop);
+  }
+  .ios-tab:active { transform: scale(0.91); }
+  .ios-tab.active {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .ios-tab.active svg {
+    transform: translateY(-0.5px) scale(1.05);
+  }
+
+  /* Detached Circular Liquid Glass Action Orb */
+  .ios-orb-fab {
+    width: 58px;
+    height: 58px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    background: linear-gradient(180deg, rgba(62, 214, 102, 0.92) 0%, rgba(40, 184, 78, 0.88) 100%);
+    -webkit-backdrop-filter: saturate(200%) blur(22px);
+    backdrop-filter: saturate(200%) blur(22px);
+    box-shadow:
+      inset 0 1.5px 0.5px rgba(255, 255, 255, 0.65),
+      inset 0 -1px 0.5px rgba(0, 0, 0, 0.16),
+      0 12px 28px rgba(52, 199, 89, 0.36),
+      0 3px 8px rgba(0, 0, 0, 0.10);
+    transition: transform 200ms var(--spring-pop);
+  }
+  .ios-orb-fab svg { width: 24px; height: 24px; }
+  .ios-orb-fab:active { transform: scale(0.87); }
+
+  .toast-stack { bottom: calc(86px + env(safe-area-inset-bottom, 0px)); }
 
   .class-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-  .class-card { padding: 12px 13px; }
-  .cc-time { font-size: 18px; }
+  .class-card { padding: 13px 14px; border-radius: 20px; transition: transform 190ms var(--spring), box-shadow 180ms ease; }
+  .class-card:active { transform: scale(0.968); }
+  .task-row, .exam-row { transition: background-color 140ms ease; }
+  .task-row:active, .exam-row:active { background-color: var(--selected); }
+  .cc-time { font-size: 19px; }
+  .group, .tt-card { border-radius: 20px; }
 
   .tt-card { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .tt-head, .tt-body { min-width: 620px; }
@@ -1331,15 +1721,64 @@ body.compact-mode .fab { width: 46px; height: 46px; }
     box-shadow: 1px 0 0 var(--sep);
   }
 
-  .drawer {
-    top: calc(10px + env(safe-area-inset-top));
-    right: 8px;
-    bottom: calc(10px + env(safe-area-inset-bottom));
-    width: calc(100vw - 16px);
+  /* 5. Native iOS Liquid Glass Bottom Sheets (UISheetPresentationController physics + swipe grabber) */
+  .sheet-grabber {
+    padding: 9px 0 2px;
+    text-align: center;
+    touch-action: none;
   }
-  .modal { width: calc(100vw - 24px); }
-  .slot-row { grid-template-columns: 64px 72px 72px 1fr 22px; }
+  .sheet-grabber span {
+    display: inline-block;
+    width: 38px;
+    height: 5px;
+    border-radius: 99px;
+    background: rgba(128, 128, 136, 0.36);
+  }
 
+  .drawer,
+  .modal {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    margin: 0;
+    width: 100%;
+    max-height: 88dvh;
+    border-radius: 28px 28px 0 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(247, 247, 250, 0.86) 100%);
+    -webkit-backdrop-filter: saturate(220%) blur(34px);
+    backdrop-filter: saturate(220%) blur(34px);
+    box-shadow:
+      inset 0 1.5px 0.5px rgba(255, 255, 255, 0.98),
+      0 -12px 44px rgba(0, 0, 0, 0.16),
+      0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    transform: translateY(104%);
+    opacity: 1;
+    transition: transform 350ms var(--spring);
+  }
+  html[data-theme="dark"] .drawer,
+  html[data-theme="dark"] .modal {
+    background: linear-gradient(180deg, rgba(36, 36, 40, 0.90) 0%, rgba(24, 24, 28, 0.88) 100%);
+    box-shadow:
+      inset 0 1px 0.5px rgba(255, 255, 255, 0.24),
+      0 -14px 48px rgba(0, 0, 0, 0.68),
+      0 0 0 0.5px rgba(255, 255, 255, 0.12);
+  }
+  .drawer.open,
+  .modal.open {
+    transform: none;
+  }
+  .drawer.dragging,
+  .modal.dragging {
+    transition: none !important;
+  }
+  .drawer-head, .modal-head {
+    padding: 8px 20px 8px;
+    touch-action: none;
+  }
+
+  .slot-row { grid-template-columns: 64px 72px 72px 1fr 22px; }
   .exam-row { --sep-inset: 78px; gap: 10px; padding: 11px 12px; }
   .exam-date-col { width: 58px; }
   .exam-date { font-size: 13px; }

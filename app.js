@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 4;
+  const UI_VERSION = 6;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -26,12 +26,16 @@
     isCompact: false,
     sidebarHidden: false,
     mobileSideOpen: false,
+    mobileSearchOpen: false,
     searchQuery: '',
     viewWeek: 14,
     drawerMode: null,
     drawerPayload: null,
     examDrawerTab: 'review'
   };
+
+  const VIEW_ORDER = { tasks: 0, schedule: 1, exams: 2 };
+  let lastMobileTabIdx = 0;
 
   let courseDraft = null;
   let newTaskDraft = null;
@@ -350,7 +354,7 @@
     const meta = document.getElementById('metaThemeColor');
     if (meta) meta.setAttribute('content', dark ? '#000000' : '#f2f2f7');
     const appleStatus = document.getElementById('metaAppleStatus');
-    if (appleStatus) appleStatus.setAttribute('content', dark ? 'black-translucent' : 'default');
+    if (appleStatus) appleStatus.setAttribute('content', 'default');
     document.getElementById('icoSun').classList.toggle('hidden', !dark);
     document.getElementById('icoMoon').classList.toggle('hidden', dark);
     const sunM = document.getElementById('icoSunM');
@@ -429,12 +433,72 @@
     else if (ui.view === 'exams') title = '考试安排';
     else if (ui.selectedCourseId) title = (getCourse(ui.selectedCourseId) || {}).name || '全部任务';
     document.getElementById('pageTitle').textContent = title;
+    const inlineTitle = document.getElementById('mobileInlineTitle');
+    if (inlineTitle) {
+      inlineTitle.textContent = (ui.selectedCourseId && ui.view === 'tasks' && !ui.searchQuery)
+        ? courseShort(getCourse(ui.selectedCourseId))
+        : title;
+    }
 
     document.getElementById('btnPinWindow').classList.toggle('active', !!hostInfo.pinned);
     document.getElementById('labelCompact').textContent = ui.isCompact ? '展开' : '迷你窗';
     document.getElementById('btnCycleOpacity').classList.toggle('hidden', !hostInfo.desktopHost || !ui.isCompact);
     document.getElementById('labelOpacity').textContent = `${Math.round((hostInfo.opacity || 1) * 100)}%`;
     document.getElementById('btnClearSearch').classList.toggle('hidden', !ui.searchQuery);
+    const clearMob = document.getElementById('btnClearMobileSearch');
+    if (clearMob) clearMob.classList.toggle('hidden', !ui.searchQuery);
+
+    // Sync Mobile Apple Music Large Title Header & Course Filter Pill
+    const selCourse = ui.selectedCourseId ? getCourse(ui.selectedCourseId) : null;
+    const mobDot = document.getElementById('mobileCourseDot');
+    const mobCourseLbl = document.getElementById('mobileCourseLabel');
+    if (mobDot && mobCourseLbl) {
+      if (selCourse && ui.view === 'tasks') {
+        mobDot.style.background = selCourse.color;
+        mobDot.classList.remove('hidden');
+        mobCourseLbl.textContent = courseShort(selCourse);
+      } else {
+        mobDot.classList.add('hidden');
+        mobCourseLbl.textContent = '全部课程';
+      }
+    }
+
+    const largeSub = document.getElementById('iosLargeSub');
+    const largeTitle = document.getElementById('iosLargeTitle');
+    const resetCourseBtn = document.getElementById('btnResetCourseMobile');
+    if (largeSub && largeTitle) {
+      if (ui.searchQuery) {
+        largeSub.textContent = `${state.semester.name} · 搜索`;
+        largeTitle.textContent = '搜索结果';
+      } else if (ui.view === 'schedule') {
+        largeSub.textContent = `${state.semester.name} · 共 ${state.courses.length} 门课`;
+        largeTitle.textContent = '一周课表';
+      } else if (ui.view === 'exams') {
+        largeSub.textContent = `${state.semester.name} · 期末倒计时`;
+        largeTitle.textContent = '考试安排';
+      } else if (selCourse) {
+        largeSub.textContent = selCourse.teacher ? `任课教师 · ${selCourse.teacher}` : `${state.semester.name} · 单科任务`;
+        largeTitle.textContent = courseShort(selCourse);
+      } else {
+        largeSub.textContent = `${state.semester.name} · 第 ${wk} 周`;
+        largeTitle.textContent = '全部任务';
+      }
+    }
+    if (resetCourseBtn) {
+      resetCourseBtn.classList.toggle('hidden', !(selCourse && ui.view === 'tasks' && !ui.searchQuery));
+    }
+
+    // Sync Mobile Search Tray & Bottom Liquid Glass Tab Capsule
+    const searchTray = document.getElementById('iosSearchTray');
+    if (searchTray) searchTray.classList.toggle('hidden', !ui.mobileSearchOpen);
+    syncMobileTabbar();
+
+    const anySheetOpen = ui.mobileSideOpen
+      || !document.getElementById('drawer').classList.contains('hidden')
+      || !document.getElementById('modalDialog').classList.contains('hidden');
+    const lockSheet = anySheetOpen && window.innerWidth <= 760;
+    document.body.classList.toggle('sheet-locked', lockSheet);
+    document.documentElement.classList.toggle('sheet-locked', lockSheet);
 
     document.body.classList.toggle('compact-mode', ui.isCompact);
     document.body.classList.toggle('sidebar-hidden', ui.sidebarHidden);
@@ -455,6 +519,37 @@
       b.classList.toggle('active', b.dataset.compactTab === activeTopTab);
     });
     syncSegmentedThumb(document.getElementById('compactSwitcher'), 'compact');
+  }
+
+  function syncMobileTabbar() {
+    const bar = document.getElementById('iosTabbar');
+    const pill = document.getElementById('iosTabPill');
+    if (!bar || !pill) return;
+    const tabs = Array.from(bar.querySelectorAll('.ios-tab'));
+    const activeKey = ui.mobileSearchOpen ? 'search' : ui.view;
+    let activeIdx = 0;
+    tabs.forEach((btn, idx) => {
+      const key = btn.dataset.mobileTab || 'search';
+      const isAct = key === activeKey;
+      btn.classList.toggle('active', isAct);
+      if (isAct) activeIdx = idx;
+    });
+
+    const targetBtn = tabs[activeIdx];
+    if (targetBtn && targetBtn.offsetWidth > 0) {
+      pill.style.left = `${targetBtn.offsetLeft}px`;
+      pill.style.width = `${targetBtn.offsetWidth}px`;
+    } else {
+      pill.style.left = `calc(4px + ${activeIdx} * ((100% - 8px) / 4))`;
+      pill.style.width = `calc((100% - 8px) / 4)`;
+    }
+
+    if (activeIdx !== lastMobileTabIdx) {
+      lastMobileTabIdx = activeIdx;
+      pill.classList.remove('morph');
+      void pill.offsetWidth;
+      pill.classList.add('morph');
+    }
   }
 
   function syncSegmentedThumb(container, kind) {
@@ -487,6 +582,19 @@
     else lastSegGeom = { left: nextLeft, width: nextWidth };
   }
 
+  function switchView(nextView, nextCourseId) {
+    const prevIdx = VIEW_ORDER[ui.view] ?? 0;
+    const nextIdx = VIEW_ORDER[nextView] ?? 0;
+    let anim = true;
+    if (nextView !== ui.view) {
+      anim = nextIdx > prevIdx ? 'right' : 'left';
+    }
+    ui.view = nextView;
+    ui.selectedCourseId = nextCourseId || null;
+    ui.mobileSideOpen = false;
+    renderAll(anim);
+  }
+
   function renderAll(animateView) {
     renderChrome();
     const vp = document.getElementById('viewport');
@@ -501,8 +609,22 @@
     }
     if (animateView) {
       const box = vp.firstElementChild;
-      if (box) box.classList.add('view-enter');
-      vp.scrollTop = 0;
+      if (box) {
+        const cls = animateView === 'right' ? 'view-slide-right' : (animateView === 'left' ? 'view-slide-left' : 'view-enter');
+        box.classList.add(cls);
+        const onEnd = (ev) => {
+          if (ev.target !== box) return;
+          box.classList.remove(cls);
+          box.removeEventListener('animationend', onEnd);
+        };
+        box.addEventListener('animationend', onEnd);
+      }
+      if (window.innerWidth <= 760) {
+        window.scrollTo(0, 0);
+        document.body.classList.remove('mobile-scrolled');
+      } else {
+        vp.scrollTop = 0;
+      }
       const tb = document.querySelector('.topbar');
       if (tb) tb.classList.remove('scrolled');
     }
@@ -665,10 +787,88 @@
     const scope = course ? state.tasks.filter(t => t.courseId === course.id) : state.tasks;
     const list = filterTasks(scope, ui.taskTab);
     const hasSamples = state.tasks.some(t => t.isSample);
+    const q = ui.searchQuery.trim().toLowerCase();
 
     let top = '';
     if (course) top = renderCourseInfo(course);
-    else if (!ui.searchQuery) top = renderClassCards();
+    else if (!q) top = renderClassCards();
+
+    let searchExtras = '';
+    if (q) {
+      const matchedExams = (state.exams || []).filter(ex => {
+        const c = getCourse(ex.courseId);
+        return (ex.title || '').toLowerCase().includes(q)
+          || (ex.location || '').toLowerCase().includes(q)
+          || (ex.date || '').toLowerCase().includes(q)
+          || (ex.examType || '').toLowerCase().includes(q)
+          || (c && ((c.name || '').toLowerCase().includes(q) || (c.shortName || '').toLowerCase().includes(q)));
+      });
+      if (matchedExams.length) {
+        searchExtras += `
+          <div class="section-head">
+            <span class="section-title">考试安排</span>
+            <span class="section-count tabular">${matchedExams.length}</span>
+          </div>
+          <div class="group">
+            ${matchedExams.map(ex => {
+              const c = getCourse(ex.courseId);
+              const cd = getExamCountdown(ex);
+              return `
+                <div class="row exam-row" data-open-exam="${esc(ex.id)}">
+                  <div class="exam-date-col tabular">
+                    <span class="exam-date">${esc(formatExamDateShort(ex.date))}</span>
+                    <span class="exam-week">${esc(getExamWeekday(ex.date))}</span>
+                  </div>
+                  <div class="row-main">
+                    <div class="row-title">
+                      ${c ? `<span class="dot" style="background:${esc(c.color)}"></span>` : ''}
+                      <span class="row-title-text">${esc(ex.title || (c ? c.name : '考试'))}</span>
+                    </div>
+                    <div class="row-meta tabular"><span>${esc(ex.location || '考场待定')}</span><span class="meta-sep">·</span><span>${esc(ex.time || '')}</span></div>
+                  </div>
+                  <span class="exam-countdown tabular ${cd.cls}">${esc(cd.text)}</span>
+                  <span class="row-chevron">${ICO.chevronRight}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+
+      const matchedCourses = (state.courses || []).filter(c => {
+        const rooms = (c.slots || []).map(s => s.location || '').join(' ').toLowerCase();
+        return (c.name || '').toLowerCase().includes(q)
+          || (c.shortName || '').toLowerCase().includes(q)
+          || (c.teacher || '').toLowerCase().includes(q)
+          || (c.note || '').toLowerCase().includes(q)
+          || rooms.includes(q);
+      });
+      if (matchedCourses.length) {
+        searchExtras += `
+          <div class="section-head">
+            <span class="section-title">课程</span>
+            <span class="section-count tabular">${matchedCourses.length}</span>
+          </div>
+          <div class="group">
+            ${matchedCourses.map(c => {
+              const st = getCourseStats(c.id);
+              const loc = ((c.slots && c.slots[0] && c.slots[0].location) || c.teacher || '');
+              return `
+                <div class="row task-row" data-open-course="${esc(c.id)}">
+                  <span class="dot" style="background:${esc(c.color)}"></span>
+                  <div class="row-main">
+                    <div class="row-title"><span class="row-title-text">${esc(c.name)}</span></div>
+                    ${loc ? `<div class="row-meta">${esc(loc)}</div>` : ''}
+                  </div>
+                  ${st.pending ? `<span class="row-due tabular">${st.pending} 项待办</span>` : ''}
+                  <span class="row-chevron">${ICO.chevronRight}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
+    }
 
     return `
       <div class="content">
@@ -681,7 +881,8 @@
         <div class="group">
           ${list.length ? list.map(t => renderTaskRow(t, !!course)).join('') : `<div class="empty">${emptyText()}</div>`}
         </div>
-        ${hasSamples && !course && !ui.searchQuery ? `<div class="list-foot"><button class="link-btn danger" id="btnClearSamplesInline">清空示例任务</button></div>` : ''}
+        ${searchExtras}
+        ${hasSamples && !course && !q ? `<div class="list-foot"><button class="link-btn danger" id="btnClearSamplesInline">清空示例任务</button></div>` : ''}
       </div>
     `;
   }
@@ -1216,9 +1417,14 @@
     drawerAnimToken++;
     const bd = document.getElementById('drawerBackdrop');
     const dr = document.getElementById('drawer');
+    dr.style.removeProperty('transform');
     bd.classList.remove('hidden');
     dr.classList.remove('hidden');
     dr.setAttribute('aria-hidden', 'false');
+    if (window.innerWidth <= 760) {
+      document.body.classList.add('sheet-locked');
+      document.documentElement.classList.add('sheet-locked');
+    }
     void dr.offsetWidth;
     bd.classList.add('open');
     dr.classList.add('open');
@@ -1230,14 +1436,18 @@
     ui.drawerPayload = null;
     const bd = document.getElementById('drawerBackdrop');
     const dr = document.getElementById('drawer');
+    dr.style.removeProperty('transform');
     bd.classList.remove('open');
     dr.classList.remove('open');
     dr.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('sheet-locked');
+    document.documentElement.classList.remove('sheet-locked');
+    const delay = window.innerWidth <= 760 ? 350 : 260;
     setTimeout(() => {
       if (token !== drawerAnimToken) return;
       bd.classList.add('hidden');
       dr.classList.add('hidden');
-    }, 260);
+    }, delay);
   }
 
   // =========================================================================
@@ -1247,8 +1457,13 @@
     modalAnimToken++;
     const bd = document.getElementById('modalBackdrop');
     const md = document.getElementById('modalDialog');
+    md.style.removeProperty('transform');
     bd.classList.remove('hidden');
     md.classList.remove('hidden');
+    if (window.innerWidth <= 760) {
+      document.body.classList.add('sheet-locked');
+      document.documentElement.classList.add('sheet-locked');
+    }
     void md.offsetWidth;
     bd.classList.add('open');
     md.classList.add('open');
@@ -1261,13 +1476,19 @@
     examDraft = null;
     const bd = document.getElementById('modalBackdrop');
     const md = document.getElementById('modalDialog');
+    md.style.removeProperty('transform');
     bd.classList.remove('open');
     md.classList.remove('open');
+    if (document.getElementById('drawer').classList.contains('hidden')) {
+      document.body.classList.remove('sheet-locked');
+      document.documentElement.classList.remove('sheet-locked');
+    }
+    const delay = window.innerWidth <= 760 ? 350 : 240;
     setTimeout(() => {
       if (token !== modalAnimToken) return;
       bd.classList.add('hidden');
       md.classList.add('hidden');
-    }, 240);
+    }, delay);
   }
 
   function openNewTaskModal(presetCourseId) {
@@ -1676,26 +1897,89 @@
   // Events
   // =========================================================================
   function bindEvents() {
-    document.querySelector('[data-nav="tasks"]').addEventListener('click', () => {
-      ui.view = 'tasks';
-      ui.selectedCourseId = null;
-      ui.mobileSideOpen = false;
-      renderAll(true);
-    });
-    document.querySelector('[data-nav="schedule"]').addEventListener('click', () => {
-      ui.view = 'schedule';
-      ui.selectedCourseId = null;
-      ui.mobileSideOpen = false;
-      renderAll(true);
-    });
+    document.querySelector('[data-nav="tasks"]').addEventListener('click', () => switchView('tasks', null));
+    document.querySelector('[data-nav="schedule"]').addEventListener('click', () => switchView('schedule', null));
     const navExams = document.querySelector('[data-nav="exams"]');
-    if (navExams) {
-      navExams.addEventListener('click', () => {
-        ui.view = 'exams';
-        ui.selectedCourseId = null;
-        ui.mobileSideOpen = false;
-        renderAll(true);
+    if (navExams) navExams.addEventListener('click', () => switchView('exams', null));
+
+    // Mobile Apple Music Liquid Glass bottom tabbar & top controls
+    document.querySelectorAll('[data-mobile-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.mobileTab;
+        if (ui.mobileSearchOpen) {
+          ui.mobileSearchOpen = false;
+          if (!ui.searchQuery) {
+            const mInp = document.getElementById('mobileSearchInput');
+            if (mInp) mInp.blur();
+          }
+        }
+        switchView(next, next === 'tasks' ? ui.selectedCourseId : null);
       });
+    });
+
+    const mobileSearchTab = document.getElementById('btnMobileSearchTab');
+    const mobileSearchInput = document.getElementById('mobileSearchInput');
+    if (mobileSearchTab && mobileSearchInput) {
+      mobileSearchTab.addEventListener('click', () => {
+        ui.mobileSearchOpen = !ui.mobileSearchOpen;
+        renderChrome();
+        if (ui.mobileSearchOpen) setTimeout(() => mobileSearchInput.focus(), 40);
+      });
+      mobileSearchInput.addEventListener('input', () => {
+        ui.searchQuery = mobileSearchInput.value;
+        const dInp = document.getElementById('searchInput');
+        if (dInp) dInp.value = ui.searchQuery;
+        renderAll(false);
+      });
+    }
+    const clearMobBtn = document.getElementById('btnClearMobileSearch');
+    if (clearMobBtn && mobileSearchInput) {
+      clearMobBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        ui.searchQuery = '';
+        mobileSearchInput.value = '';
+        const dInp = document.getElementById('searchInput');
+        if (dInp) dInp.value = '';
+        renderAll(false);
+        mobileSearchInput.focus();
+      });
+    }
+    const closeMobSearch = document.getElementById('btnCloseMobileSearch');
+    if (closeMobSearch && mobileSearchInput) {
+      closeMobSearch.addEventListener('click', () => {
+        ui.mobileSearchOpen = false;
+        ui.searchQuery = '';
+        mobileSearchInput.value = '';
+        const dInp = document.getElementById('searchInput');
+        if (dInp) dInp.value = '';
+        mobileSearchInput.blur();
+        renderAll(false);
+      });
+    }
+
+    const mobNewBtn = document.getElementById('btnMobileNew');
+    if (mobNewBtn) {
+      mobNewBtn.addEventListener('click', () => {
+        if (ui.view === 'exams') openExamModal(null);
+        else if (ui.view === 'schedule') openCourseModal(null);
+        else openNewTaskModal(ui.selectedCourseId);
+      });
+    }
+
+    const mobCoursePick = document.getElementById('btnMobileCoursePick');
+    if (mobCoursePick) {
+      mobCoursePick.addEventListener('click', () => {
+        ui.mobileSideOpen = !ui.mobileSideOpen;
+        renderChrome();
+      });
+    }
+    const mobSettingsBtn = document.getElementById('btnMobileSettings');
+    if (mobSettingsBtn) {
+      mobSettingsBtn.addEventListener('click', () => openSettingsModal());
+    }
+    const resetCourseMobile = document.getElementById('btnResetCourseMobile');
+    if (resetCourseMobile) {
+      resetCourseMobile.addEventListener('click', () => switchView('tasks', null));
     }
 
     document.getElementById('btnAddCourse').addEventListener('click', () => { ui.mobileSideOpen = false; renderChrome(); openCourseModal(null); });
@@ -1746,6 +2030,13 @@
     const topbarEl = document.querySelector('.topbar');
     viewportEl.addEventListener('scroll', () => {
       if (topbarEl) topbarEl.classList.toggle('scrolled', viewportEl.scrollTop > 6);
+    }, { passive: true });
+    window.addEventListener('scroll', () => {
+      if (window.innerWidth <= 760) {
+        document.body.classList.toggle('mobile-scrolled', window.scrollY > 38);
+      } else {
+        document.body.classList.remove('mobile-scrolled');
+      }
     }, { passive: true });
 
     const searchInput = document.getElementById('searchInput');
@@ -2297,6 +2588,63 @@
     }, { passive: true });
   }
 
+  // =========================================================================
+  // iOS Native Bottom Sheet Touch Swipe-Down-to-Dismiss
+  // =========================================================================
+  function initSheetSwipeDismiss() {
+    function attachSwipe(sheetId, handleIds, onClose) {
+      const sheet = document.getElementById(sheetId);
+      if (!sheet) return;
+      let startY = 0;
+      let lastY = 0;
+      let startTime = 0;
+      let tracking = false;
+
+      handleIds.forEach(hid => {
+        const handle = document.getElementById(hid);
+        if (!handle) return;
+
+        handle.addEventListener('touchstart', (e) => {
+          if (window.innerWidth > 760 || !e.touches.length) return;
+          if (e.target.closest('button, input, select, textarea')) return;
+          tracking = true;
+          startY = e.touches[0].clientY;
+          lastY = startY;
+          startTime = performance.now();
+          sheet.classList.add('dragging');
+        }, { passive: true });
+
+        handle.addEventListener('touchmove', (e) => {
+          if (!tracking || !e.touches.length) return;
+          lastY = e.touches[0].clientY;
+          const dy = lastY - startY;
+          const offset = dy > 0 ? dy : dy * 0.18; // rubber-band resistance upward
+          sheet.style.transform = `translateY(${Math.round(offset)}px)`;
+        }, { passive: true });
+
+        const finish = () => {
+          if (!tracking) return;
+          tracking = false;
+          sheet.classList.remove('dragging');
+          const dy = lastY - startY;
+          const dt = Math.max(1, performance.now() - startTime);
+          const velocity = dy / dt;
+          if (dy > 82 || (dy > 28 && velocity > 0.5)) {
+            onClose();
+          } else {
+            sheet.style.removeProperty('transform');
+          }
+        };
+
+        handle.addEventListener('touchend', finish, { passive: true });
+        handle.addEventListener('touchcancel', finish, { passive: true });
+      });
+    }
+
+    attachSwipe('drawer', ['drawerGrabber', 'drawerDragZone'], closeDrawer);
+    attachSwipe('modalDialog', ['modalGrabber', 'modalDragZone'], closeModal);
+  }
+
   async function boot() {
     await loadState();
     applyTheme(state.settings.theme || 'light');
@@ -2305,6 +2653,7 @@
       apiPost('/api/window/stay-in-tray', { stayInTray: hostInfo.stayInTray });
     }
     bindEvents();
+    initSheetSwipeDismiss();
     initLiquidInteraction();
     renderAll();
   }
