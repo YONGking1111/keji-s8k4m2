@@ -1598,6 +1598,9 @@ body.compact-mode .fab { width: 46px; height: 46px; }
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     align-items: center;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.68) 0%, rgba(244, 246, 252, 0.54) 100%);
     -webkit-backdrop-filter: saturate(230%) blur(32px);
     backdrop-filter: saturate(230%) blur(32px);
@@ -1632,13 +1635,40 @@ body.compact-mode .fab { width: 46px; height: 46px; }
       0 0 0 0.5px rgba(0, 0, 0, 0.04);
     pointer-events: none;
     z-index: 0;
-    transition: left 330ms cubic-bezier(0.26, 1.08, 0.34, 1), width 330ms cubic-bezier(0.26, 1.08, 0.34, 1);
+    transition:
+      left 310ms cubic-bezier(0.26, 1.10, 0.34, 1),
+      width 310ms cubic-bezier(0.26, 1.10, 0.34, 1),
+      transform 220ms var(--spring),
+      background 160ms ease,
+      box-shadow 160ms ease;
   }
   html[data-theme="dark"] .ios-tab-pill {
     background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.13) 100%);
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.34),
       0 2px 10px rgba(0, 0, 0, 0.38);
+  }
+  /* Active Finger-Tracking Liquid Glass Loupe (iOS 26 Apple Music Scrubbing Physics) */
+  .ios-tab-pill.scrubbing {
+    transition:
+      transform 110ms cubic-bezier(0.22, 1, 0.36, 1),
+      background 140ms ease,
+      box-shadow 140ms ease;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.72) 0%, rgba(238, 246, 255, 0.44) 100%);
+    -webkit-backdrop-filter: saturate(240%) blur(6px);
+    backdrop-filter: saturate(240%) blur(6px);
+    box-shadow:
+      inset 0 1.5px 1px #ffffff,
+      inset 0 -1px 1px rgba(165, 210, 255, 0.68),
+      0 8px 22px rgba(0, 0, 0, 0.15),
+      0 0 0 0.5px rgba(255, 255, 255, 0.92);
+  }
+  html[data-theme="dark"] .ios-tab-pill.scrubbing {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.32) 0%, rgba(210, 228, 255, 0.16) 100%);
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.48),
+      inset 0 -1px 1px rgba(160, 205, 255, 0.26),
+      0 8px 24px rgba(0, 0, 0, 0.52);
   }
   .ios-tab-pill.morph {
     animation: liquidPillMorph 340ms cubic-bezier(0.26, 1.14, 0.36, 1);
@@ -1670,12 +1700,17 @@ body.compact-mode .fab { width: 46px; height: 46px; }
     transition: transform 220ms var(--spring-pop);
   }
   .ios-tab:active { transform: scale(0.91); }
-  .ios-tab.active {
+  .ios-tabbar.is-scrubbing .ios-tab:active { transform: none; }
+  .ios-tab.active,
+  .ios-tab.scrub-hover {
     color: var(--ink);
     font-weight: 600;
   }
   .ios-tab.active svg {
     transform: translateY(-0.5px) scale(1.05);
+  }
+  .ios-tab.scrub-hover svg {
+    transform: translateY(-1px) scale(1.13);
   }
 
   /* Detached Circular Liquid Glass Action Orb */

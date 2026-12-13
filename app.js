@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 6;
+  const UI_VERSION = 7;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -36,6 +36,7 @@
 
   const VIEW_ORDER = { tasks: 0, schedule: 1, exams: 2 };
   let lastMobileTabIdx = 0;
+  let suppressMobileTabClickUntil = 0;
 
   let courseDraft = null;
   let newTaskDraft = null;
@@ -1905,15 +1906,8 @@
     // Mobile Apple Music Liquid Glass bottom tabbar & top controls
     document.querySelectorAll('[data-mobile-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const next = btn.dataset.mobileTab;
-        if (ui.mobileSearchOpen) {
-          ui.mobileSearchOpen = false;
-          if (!ui.searchQuery) {
-            const mInp = document.getElementById('mobileSearchInput');
-            if (mInp) mInp.blur();
-          }
-        }
-        switchView(next, next === 'tasks' ? ui.selectedCourseId : null);
+        if (performance.now() < suppressMobileTabClickUntil) return;
+        activateMobileTabKey(btn.dataset.mobileTab, false);
       });
     });
 
@@ -1921,9 +1915,8 @@
     const mobileSearchInput = document.getElementById('mobileSearchInput');
     if (mobileSearchTab && mobileSearchInput) {
       mobileSearchTab.addEventListener('click', () => {
-        ui.mobileSearchOpen = !ui.mobileSearchOpen;
-        renderChrome();
-        if (ui.mobileSearchOpen) setTimeout(() => mobileSearchInput.focus(), 40);
+        if (performance.now() < suppressMobileTabClickUntil) return;
+        activateMobileTabKey('search', false);
       });
       mobileSearchInput.addEventListener('input', () => {
         ui.searchQuery = mobileSearchInput.value;
@@ -2645,6 +2638,152 @@
     attachSwipe('modalDialog', ['modalGrabber', 'modalDragZone'], closeModal);
   }
 
+  // =========================================================================
+  // iOS 26 / Apple Music Liquid Glass Bottom Tabbar Scrub Gesture
+  // =========================================================================
+  function activateMobileTabKey(key, fromScrub) {
+    const mobileSearchInput = document.getElementById('mobileSearchInput');
+    if (key === 'search') {
+      ui.mobileSearchOpen = fromScrub ? true : !ui.mobileSearchOpen;
+      renderChrome();
+      if (ui.mobileSearchOpen && mobileSearchInput) {
+        if (fromScrub) mobileSearchInput.focus();
+        else setTimeout(() => mobileSearchInput.focus(), 30);
+      }
+      return;
+    }
+
+    const wasSearchOpen = ui.mobileSearchOpen;
+    if (wasSearchOpen) {
+      ui.mobileSearchOpen = false;
+      if (mobileSearchInput && !ui.searchQuery) mobileSearchInput.blur();
+    }
+    if (key !== ui.view || wasSearchOpen) {
+      switchView(key, key === 'tasks' ? ui.selectedCourseId : null);
+    } else {
+      syncMobileTabbar();
+    }
+  }
+
+  function initMobileTabbarScrub() {
+    const bar = document.getElementById('iosTabbar');
+    const pill = document.getElementById('iosTabPill');
+    if (!bar || !pill) return;
+
+    let tracking = false;
+    let dragging = false;
+    let pointerId = null;
+    let startX = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let barRect = null;
+    let tabs = [];
+    let pillW = 70;
+    let minLeft = 4;
+    let maxLeft = 200;
+    let hoveredIdx = 0;
+
+    function applyHovered(idx) {
+      hoveredIdx = idx;
+      tabs.forEach((btn, i) => btn.classList.toggle('scrub-hover', i === idx));
+    }
+
+    bar.addEventListener('pointerdown', (e) => {
+      if (window.innerWidth > 760) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      tabs = Array.from(bar.querySelectorAll('.ios-tab'));
+      if (!tabs.length) return;
+
+      barRect = bar.getBoundingClientRect();
+      pillW = tabs[0].offsetWidth || (barRect.width - 8) / tabs.length;
+      minLeft = 4;
+      maxLeft = Math.max(minLeft, barRect.width - 4 - pillW);
+
+      tracking = true;
+      dragging = false;
+      pointerId = e.pointerId;
+      startX = e.clientX;
+      lastX = e.clientX;
+      lastTime = performance.now();
+
+      const activeIdx = Math.max(0, tabs.findIndex(b => b.classList.contains('active')));
+      hoveredIdx = activeIdx;
+    });
+
+    bar.addEventListener('pointermove', (e) => {
+      if (!tracking || e.pointerId !== pointerId) return;
+      const dx = e.clientX - startX;
+      if (!dragging && Math.abs(dx) >= 6) {
+        dragging = true;
+        try { bar.setPointerCapture(pointerId); } catch {}
+        bar.classList.add('is-scrubbing');
+        pill.classList.remove('morph');
+        pill.classList.add('scrubbing');
+        applyHovered(hoveredIdx);
+      }
+      if (!dragging) return;
+
+      const rawLeft = (e.clientX - barRect.left) - pillW * 0.5;
+      let clamped = rawLeft;
+      if (rawLeft < minLeft) clamped = minLeft + (rawLeft - minLeft) * 0.22;
+      else if (rawLeft > maxLeft) clamped = maxLeft + (rawLeft - maxLeft) * 0.22;
+
+      const now = performance.now();
+      const dt = Math.max(8, now - lastTime);
+      const vx = (e.clientX - lastX) / dt;
+      const stretch = Math.min(0.11, Math.abs(vx) * 0.055);
+      const sx = (1.06 + stretch).toFixed(3);
+      const sy = (1.12 - stretch * 0.45).toFixed(3);
+
+      pill.style.left = `${clamped.toFixed(1)}px`;
+      pill.style.width = `${pillW}px`;
+      pill.style.transform = `scale(${sx}, ${sy})`;
+
+      const centerInTrack = Math.max(0, Math.min(barRect.width - 8 - 0.1, (clamped + pillW * 0.5) - 4));
+      const nextIdx = Math.max(0, Math.min(tabs.length - 1, Math.floor(centerInTrack / pillW)));
+      if (nextIdx !== hoveredIdx) {
+        applyHovered(nextIdx);
+        if (navigator.vibrate) { try { navigator.vibrate(6); } catch {} }
+      }
+
+      lastX = e.clientX;
+      lastTime = now;
+    });
+
+    // Guard iOS Safari from hijacking horizontal touch scrub as vertical scroll
+    bar.addEventListener('touchmove', (e) => {
+      if (dragging) e.preventDefault();
+    }, { passive: false });
+
+    const finish = (e) => {
+      if (!tracking || e.pointerId !== pointerId) return;
+      tracking = false;
+      const wasDragging = dragging;
+      dragging = false;
+
+      if (wasDragging) {
+        suppressMobileTabClickUntil = performance.now() + 360;
+        try { if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId); } catch {}
+        bar.classList.remove('is-scrubbing');
+        pill.classList.remove('scrubbing');
+        pill.style.removeProperty('transform');
+        tabs.forEach(btn => btn.classList.remove('scrub-hover'));
+
+        if (e.type === 'pointercancel') {
+          syncMobileTabbar();
+        } else {
+          const targetBtn = tabs[hoveredIdx];
+          const targetKey = targetBtn ? (targetBtn.dataset.mobileTab || 'search') : ui.view;
+          activateMobileTabKey(targetKey, true);
+        }
+      }
+      pointerId = null;
+    };
+
+    bar.addEventListener('pointerup', finish);
+    bar.addEventListener('pointercancel', finish);
+  }
+
   async function boot() {
     await loadState();
     applyTheme(state.settings.theme || 'light');
@@ -2654,6 +2793,7 @@
     }
     bindEvents();
     initSheetSwipeDismiss();
+    initMobileTabbarScrub();
     initLiquidInteraction();
     renderAll();
   }
