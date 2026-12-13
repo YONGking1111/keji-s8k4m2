@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 9;
+  const UI_VERSION = 10;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -310,10 +310,10 @@
     if (state.settings.showWeekends === undefined) state.settings.showWeekends = true;
     if (state.settings.showEveningPeriods === undefined) state.settings.showEveningPeriods = false;
     if (state.settings.uiVersion !== UI_VERSION) {
-      state.settings.theme = 'light';
       state.settings.uiVersion = UI_VERSION;
       setTimeout(saveState, 0);
     }
+    if (!Array.isArray(state.notes)) state.notes = [];
     if (!state.periods || !state.periods.length) state.periods = DEFAULTS.PERIODS;
     if (!Array.isArray(state.courses)) state.courses = [];
     if (!Array.isArray(state.tasks)) state.tasks = [];
@@ -475,7 +475,16 @@
         largeSub.textContent = `${state.semester.name} · 共 ${state.courses.length} 门课`;
         largeTitle.textContent = '一周课表';
       } else if (ui.view === 'exams') {
-        largeSub.textContent = `${state.semester.name} · 期末倒计时`;
+        const nextEx = [...(state.exams || [])]
+          .filter(ex => !isExamPast(ex))
+          .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))[0];
+        if (nextEx) {
+          const cd = getExamCountdown(nextEx);
+          const cname = nextEx.title || courseShort(getCourse(nextEx.courseId)) || '考试';
+          largeSub.textContent = `最近 · ${cname} · ${cd.text}`;
+        } else {
+          largeSub.textContent = `${state.semester.name} · 期末倒计时`;
+        }
         largeTitle.textContent = '考试安排';
       } else if (selCourse) {
         largeSub.textContent = selCourse.teacher ? `任课教师 · ${selCourse.teacher}` : `${state.semester.name} · 单科任务`;
@@ -873,6 +882,30 @@
           </div>
         `;
       }
+      const matchedNotes = (state.notes || []).filter(n => (n.text || '').toLowerCase().includes(q));
+      if (matchedNotes.length) {
+        searchExtras += `
+          <div class="section-head">
+            <span class="section-title">笔记</span>
+            <span class="section-count tabular">${matchedNotes.length}</span>
+          </div>
+          <div class="group">
+            ${matchedNotes.map(n => {
+              const c = getCourse(n.courseId);
+              return `
+                <div class="row task-row" data-open-notes="${esc(n.courseId || '')}">
+                  ${c ? `<span class="dot" style="background:${esc(c.color)}"></span>` : ''}
+                  <div class="row-main">
+                    <div class="note-text-clamp">${esc(n.text)}</div>
+                    <div class="row-meta tabular">${c ? `<span>${esc(courseShort(c))}</span><span class="meta-sep">·</span>` : ''}<span>${esc(noteTimeText(n.updatedAt || n.createdAt))}</span></div>
+                  </div>
+                  <span class="row-chevron">${ICO.chevronRight}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+      }
     }
 
     return `
@@ -881,6 +914,7 @@
         <div class="section-head">
           <span class="section-title">任务</span>
           <span class="section-count tabular">${list.length}</span>
+          <button class="link-btn" id="btnAddTaskInline">新建任务</button>
           ${renderSegmented()}
         </div>
         <div class="group">
@@ -1463,6 +1497,130 @@
     toast('考试信息已保存');
   }
 
+  // =========================================================================
+  // Notes (green button): quick capture, optionally tied to a course
+  // =========================================================================
+  function getLiveCourseId() {
+    const now = nowMinutes();
+    const hit = getDayClasses(getTodayWeekday(), getCurrentWeek()).find(i => now >= i.startMin - 10 && now <= i.endMin);
+    return hit ? hit.course.id : null;
+  }
+
+  function noteTimeText(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const diff = Math.round((Date.now() - d.getTime()) / 60000);
+    if (diff < 1) return '刚刚';
+    if (diff < 60) return `${diff} 分钟前`;
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (isoOf(d) === todayIso()) return `今天 ${hm}`;
+    return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  }
+
+  function autosizeField(el) {
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, el.id === 'fNoteInput' ? 220 : 4000)}px`;
+  }
+
+  function renderCourseNotesSection(courseId) {
+    const notes = (state.notes || []).filter(n => n.courseId === courseId)
+      .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+    return `
+      <div class="section-head" style="margin:14px 0 2px">
+        <span class="section-title">笔记</span>
+        <span class="section-count tabular">${notes.length}</span>
+        <button class="link-btn" data-open-notes="${esc(courseId)}">记笔记</button>
+      </div>
+      ${notes.length ? `<div class="note-list">${notes.slice(0, 3).map(n => `
+        <div class="note-item note-preview" data-open-notes="${esc(courseId)}">
+          <div class="note-meta"><span class="time">${esc(noteTimeText(n.updatedAt || n.createdAt))}</span></div>
+          <div class="note-text-clamp">${esc(n.text)}</div>
+        </div>`).join('')}</div>` : '<div class="empty" style="padding:18px 0">还没有笔记</div>'}
+    `;
+  }
+
+  function openNotesDrawer(courseId) {
+    if (!Array.isArray(state.notes)) state.notes = [];
+    ui.drawerMode = 'notes';
+    ui.drawerPayload = null;
+    ui.noteCourseId = courseId !== undefined ? courseId : (getLiveCourseId() || ui.selectedCourseId || null);
+    renderNotesDrawer();
+    showDrawer();
+    setTimeout(() => {
+      if (ui.drawerMode !== 'notes') return;
+      const el = document.getElementById('fNoteInput');
+      if (el) el.focus();
+    }, 340);
+  }
+
+  function renderNotesDrawer() {
+    if (ui.drawerMode !== 'notes') return;
+    const cid = ui.noteCourseId || null;
+    const course = cid ? getCourse(cid) : null;
+    const all = [...(state.notes || [])].sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
+    const list = cid ? all.filter(n => n.courseId === cid) : all;
+
+    document.getElementById('drawerHeaderContent').innerHTML = `
+      <div class="drawer-title">笔记</div>
+      <div class="drawer-sub tabular">${course ? `${esc(courseShort(course))} · ` : ''}${list.length} 条</div>
+    `;
+
+    const chip = (key, label, color) => `
+      <button type="button" class="note-chip ${(cid || '__all') === key ? 'active' : ''}" data-note-chip="${esc(key)}">
+        ${color ? `<span class="dot" style="background:${esc(color)}"></span>` : ''}${esc(label)}
+      </button>`;
+
+    const items = list.map(n => {
+      const c = getCourse(n.courseId);
+      return `
+        <div class="note-item">
+          <div class="note-meta">
+            ${c ? `<span class="meta-course"><span class="dot" style="background:${esc(c.color)}"></span>${esc(courseShort(c))}</span>` : ''}
+            <span class="time tabular">${esc(noteTimeText(n.updatedAt || n.createdAt))}</span>
+            <button type="button" class="note-to-task-btn" data-note-to-task="${esc(n.id)}" title="转为待办任务">转为任务</button>
+            <button type="button" class="ico-btn-sm" data-del-note="${esc(n.id)}" title="删除">${ICO.x}</button>
+          </div>
+          <textarea class="note-edit" data-note-id="${esc(n.id)}" rows="1">${esc(n.text)}</textarea>
+        </div>`;
+    }).join('');
+
+    document.getElementById('drawerBody').innerHTML = `
+      <div class="note-chips">
+        ${chip('__all', '全部')}
+        ${state.courses.map(c => chip(c.id, courseShort(c), c.color)).join('')}
+      </div>
+      <textarea class="note-composer" id="fNoteInput" placeholder="${course ? `记一条${esc(courseShort(course))}的笔记` : '记一条笔记'}">${esc(ui.noteDraft || '')}</textarea>
+      <div class="note-list">${items || '<div class="empty" style="padding:28px 0">还没有笔记</div>'}</div>
+    `;
+
+    const foot = document.getElementById('drawerFooter');
+    foot.classList.remove('hidden');
+    foot.innerHTML = `
+      <button class="btn-secondary" id="btnDoneExamDrawer">完成</button>
+      <button class="btn-accent" id="btnSaveNote">保存</button>
+    `;
+    document.querySelectorAll('#drawerBody .note-edit, #fNoteInput').forEach(autosizeField);
+    const activeChip = document.querySelector('#drawerBody .note-chip.active');
+    if (activeChip && activeChip.scrollIntoView) {
+      activeChip.scrollIntoView({ inline: 'center', block: 'nearest' });
+    }
+  }
+
+  function saveNoteFromComposer() {
+    const inp = document.getElementById('fNoteInput');
+    const text = (inp && inp.value || '').trim();
+    if (!text) { if (inp) inp.focus(); return; }
+    const nowIso = new Date().toISOString();
+    state.notes.unshift({ id: uid('n'), courseId: ui.noteCourseId || '', text, createdAt: nowIso, updatedAt: nowIso });
+    ui.noteDraft = '';
+    saveState();
+    renderNotesDrawer();
+    const next = document.getElementById('fNoteInput');
+    if (next) next.focus();
+    toast('已保存');
+  }
+
   function openCourseDrawer(courseId) {
     const c = getCourse(courseId);
     if (!c) return;
@@ -1489,6 +1647,7 @@
       <div class="plain-list">
         ${tasks.length ? tasks.map(t => renderTaskRow(t, true)).join('') : '<div class="empty" style="padding:32px 0">还没有任务</div>'}
       </div>
+      ${renderCourseNotesSection(courseId)}
     `;
 
     const foot = document.getElementById('drawerFooter');
@@ -2039,9 +2198,7 @@
     const mobNewBtn = document.getElementById('btnMobileNew');
     if (mobNewBtn) {
       mobNewBtn.addEventListener('click', () => {
-        if (ui.view === 'exams') openExamModal(null);
-        else if (ui.view === 'schedule') openCourseModal(null);
-        else openNewTaskModal(ui.selectedCourseId);
+        openNotesDrawer();
       });
     }
 
@@ -2130,7 +2287,7 @@
       renderAll();
     });
 
-    document.getElementById('btnNewTask').addEventListener('click', () => openNewTaskModal(null));
+    document.getElementById('btnNewTask').addEventListener('click', () => openNotesDrawer());
 
     document.getElementById('btnCloseDrawer').addEventListener('click', closeDrawer);
     document.getElementById('drawerBackdrop').addEventListener('click', closeDrawer);
@@ -2162,6 +2319,21 @@
     document.body.addEventListener('submit', onBodySubmit);
     document.body.addEventListener('keydown', onKeydown);
     document.body.addEventListener('input', (e) => {
+      if (e.target.id === 'fNoteInput') {
+        ui.noteDraft = e.target.value;
+        autosizeField(e.target);
+        return;
+      }
+      if (e.target.classList && e.target.classList.contains('note-edit')) {
+        const n = state.notes.find(item => item.id === e.target.dataset.noteId);
+        if (n) {
+          n.text = e.target.value;
+          n.updatedAt = new Date().toISOString();
+          saveState();
+        }
+        autosizeField(e.target);
+        return;
+      }
       if (e.target.id === 'fExamNotepad' && ui.drawerMode === 'exam') {
         const ex = (state.exams || []).find(item => item.id === ui.drawerPayload);
         if (ex) {
@@ -2192,6 +2364,63 @@
 
   function onBodyClick(e) {
     const t = e.target;
+
+    const noteChip = t.closest('[data-note-chip]');
+    if (noteChip && ui.drawerMode === 'notes') {
+      const key = noteChip.dataset.noteChip;
+      ui.noteCourseId = key === '__all' ? null : key;
+      renderNotesDrawer();
+      return;
+    }
+    if (t.closest('#btnSaveNote') && ui.drawerMode === 'notes') { saveNoteFromComposer(); return; }
+    const noteToTask = t.closest('[data-note-to-task]');
+    if (noteToTask && ui.drawerMode === 'notes') {
+      const n = (state.notes || []).find(item => item.id === noteToTask.dataset.noteToTask);
+      if (n) {
+        const lines = String(n.text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        const title = (lines[0] || '笔记任务').slice(0, 60);
+        const rest = lines.slice(1).join('\n');
+        const cid = n.courseId || (state.courses[0] ? state.courses[0].id : '');
+        state.tasks.unshift({
+          id: uid('t'),
+          courseId: cid,
+          title,
+          priority: 'medium',
+          status: 'todo',
+          dueDate: todayIso(),
+          note: rest,
+          subtasks: [],
+          createdAt: new Date().toISOString(),
+          completedAt: null
+        });
+        saveState();
+        renderAll(false);
+        toast('已转为任务', '查看', () => {
+          closeDrawer();
+          switchView('tasks', cid || null);
+        });
+      }
+      return;
+    }
+    const delNote = t.closest('[data-del-note]');
+    if (delNote && ui.drawerMode === 'notes') {
+      const idx = state.notes.findIndex(n => n.id === delNote.dataset.delNote);
+      if (idx >= 0) {
+        const removed = state.notes[idx];
+        state.notes.splice(idx, 1);
+        saveState();
+        renderNotesDrawer();
+        toast('已删除笔记', '撤销', () => {
+          state.notes.splice(Math.min(idx, state.notes.length), 0, removed);
+          saveState();
+          if (ui.drawerMode === 'notes') renderNotesDrawer();
+        });
+      }
+      return;
+    }
+    const openNotes = t.closest('[data-open-notes]');
+    if (openNotes) { openNotesDrawer(openNotes.dataset.openNotes || null); return; }
+    if (t.closest('#btnAddTaskInline')) { openNewTaskModal(ui.selectedCourseId); return; }
 
     if (t.closest('[data-nav-all]')) {
       ui.view = 'tasks';
@@ -2514,6 +2743,7 @@
 
   function onKeydown(e) {
     const active = document.activeElement;
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && active && active.id === 'fNoteInput') { e.preventDefault(); saveNoteFromComposer(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewSub') { e.preventDefault(); addSubtask(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewExamPlan') { e.preventDefault(); addExamPlanItem(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewTitle') { e.preventDefault(); createTaskFromModal(); return; }
@@ -2832,6 +3062,11 @@
       pill.style.width = `${pillW}px`;
       pill.style.transform = `scale(${sx}, ${sy})`;
 
+      if (window.LiquidGlass && maxLeft > minLeft) {
+        const norm = Math.max(0, Math.min(1, (clamped - minLeft) / (maxLeft - minLeft)));
+        window.LiquidGlass.setLight(-152 + norm * 54);
+      }
+
       const centerInTrack = Math.max(0, Math.min(barRect.width - 8 - 0.1, (clamped + pillW * 0.5) - 4));
       const nextIdx = Math.max(0, Math.min(tabs.length - 1, Math.floor(centerInTrack / pillW)));
       if (nextIdx !== hoveredIdx) {
@@ -2859,7 +3094,10 @@
         try { if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId); } catch {}
         bar.classList.remove('is-scrubbing');
         pill.classList.remove('scrubbing');
-        if (window.LiquidGlass) window.LiquidGlass.boost(pill, 1);
+        if (window.LiquidGlass) {
+          window.LiquidGlass.boost(pill, 1);
+          window.LiquidGlass.setLight(-125);
+        }
         pill.style.removeProperty('transform');
         tabs.forEach(btn => btn.classList.remove('scrub-hover'));
 
@@ -2878,6 +3116,71 @@
     bar.addEventListener('pointercancel', finish);
   }
 
+  // =========================================================================
+  // Swipe a pending task row left to complete it (touch only)
+  // =========================================================================
+  function initTaskSwipe() {
+    const vp = document.getElementById('viewport');
+    if (!vp) return;
+    const COMMIT = 88;
+    let row = null;
+    let startX = 0;
+    let startY = 0;
+    let dx = 0;
+    let axis = null;
+    let blockClickUntil = 0;
+
+    vp.addEventListener('touchstart', (e) => {
+      if (window.innerWidth > 760 || e.touches.length !== 1) return;
+      const r = e.target.closest('.task-row[data-open-task]');
+      if (!r || r.classList.contains('done') || r.classList.contains('completing') || e.target.closest('.check')) return;
+      row = r;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      dx = 0;
+      axis = null;
+      r.classList.remove('swipe-reset');
+    }, { passive: true });
+
+    vp.addEventListener('touchmove', (e) => {
+      if (!row) return;
+      const mx = e.touches[0].clientX - startX;
+      const my = e.touches[0].clientY - startY;
+      if (axis === null) {
+        if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+        axis = (mx < 0 && Math.abs(mx) > Math.abs(my) * 1.4) ? 'x' : 'y';
+        if (axis === 'y') { row = null; return; }
+        row.classList.add('swipe-armed');
+      }
+      dx = Math.min(0, mx);
+      const eff = dx < -140 ? -140 + (dx + 140) * 0.25 : dx;
+      row.style.transform = `translateX(${eff.toFixed(1)}px)`;
+      row.classList.toggle('swipe-ready', dx <= -COMMIT);
+    }, { passive: true });
+
+    const end = () => {
+      if (!row) return;
+      const r = row;
+      row = null;
+      if (axis !== 'x') return;
+      blockClickUntil = performance.now() + 350;
+      const commit = dx <= -COMMIT;
+      r.classList.add('swipe-reset');
+      r.style.transform = '';
+      r.classList.remove('swipe-ready');
+      if (commit) {
+        const btn = r.querySelector('[data-toggle-task]');
+        if (btn) toggleTaskDone(btn.dataset.toggleTask, btn);
+      }
+      setTimeout(() => r.classList.remove('swipe-armed', 'swipe-reset'), 300);
+    };
+    vp.addEventListener('touchend', end, { passive: true });
+    vp.addEventListener('touchcancel', end, { passive: true });
+    vp.addEventListener('click', (e) => {
+      if (performance.now() < blockClickUntil) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
+  }
+
   async function boot() {
     await loadState();
     applyTheme(state.settings.theme || 'light');
@@ -2888,6 +3191,7 @@
     bindEvents();
     initSheetSwipeDismiss();
     initMobileTabbarScrub();
+    initTaskSwipe();
     initLiquidInteraction();
     renderAll();
   }

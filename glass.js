@@ -220,8 +220,8 @@
       rec = { id: 'lg-' + (++seq), cfg, w: 0, h: 0, r: 0, scaleEls: [], base: 1, boost: 1, filterEl: null };
       registry.set(el, rec);
     }
-    const sizeSame = rec.w === w && rec.h === h && Math.abs(rec.r - r) < 0.5 && rec.angle === lightAngle;
-    if (sizeSame) return;
+    const geomSame = rec.w === w && rec.h === h && Math.abs(rec.r - r) < 0.5;
+    if (geomSame && rec.angle === lightAngle) return;
     rec.w = w;
     rec.h = h;
     rec.r = r;
@@ -229,6 +229,8 @@
 
     const specUrl = makeSpecularMap(w, h, r, dprRatio(w, h), cfg.rim);
     el.style.setProperty('--lg-spec', 'url("' + specUrl + '")');
+
+    if (geomSame && rec.bfReady) return;
 
     // Without lensing (iOS) a slightly wider blur keeps glyphs on top legible
     const blurPx = canRefract ? cfg.blur : cfg.blur * 3;
@@ -245,6 +247,7 @@
       bf = 'url(#' + rec.id + ') ' + bf;
     }
     el.style.setProperty('--lg-bf', bf);
+    rec.bfReady = true;
     el.classList.add('lg');
     el.classList.toggle('lg-refract', canRefract);
   }
@@ -282,11 +285,20 @@
     applyBoost(rec);
   }
 
+  let lightRaf = 0;
+  let pendingLightDeg = null;
   function setLight(deg) {
     const next = deg * Math.PI / 180;
-    if (Math.abs(next - lightAngle) < 0.12) return;
-    lightAngle = next;
-    registry.forEach(function (rec, el) { rebuild(el, rec.cfg); });
+    if (Math.abs(next - lightAngle) < 0.08) return;
+    pendingLightDeg = deg;
+    if (lightRaf) return;
+    lightRaf = requestAnimationFrame(function () {
+      lightRaf = 0;
+      if (pendingLightDeg === null) return;
+      lightAngle = pendingLightDeg * Math.PI / 180;
+      pendingLightDeg = null;
+      registry.forEach(function (rec, el) { rebuild(el, rec.cfg); });
+    });
   }
 
   window.LiquidGlass = { init: init, boost: boost, setLight: setLight, refract: canRefract, ios: isIOS };
