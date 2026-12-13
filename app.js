@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 11;
+  const UI_VERSION = 12;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
