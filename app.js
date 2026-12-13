@@ -3,11 +3,12 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 12;
+  const UI_VERSION = 13;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
     plus: svg('<path d="M12 5v14M5 12h14"/>', 2),
+    pen: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/>', 2),
     x: svg('<path d="M17 7L7 17M7 7l10 10"/>', 1.8),
     check: svg('<polyline points="20 6 9 17 4 12"/>', 2.6),
     chevronRight: svg('<polyline points="9 6 15 12 9 18"/>', 1.8),
@@ -271,6 +272,9 @@
     }
 
     document.body.classList.toggle('web-mode', !isLocalServer);
+    if (hostInfo.desktopHost && hostInfo.mode === 'compact') {
+      ui.isCompact = true;
+    }
 
     if (isLocalServer) {
       try {
@@ -442,7 +446,7 @@
     }
 
     document.getElementById('btnPinWindow').classList.toggle('active', !!hostInfo.pinned);
-    document.getElementById('labelCompact').textContent = ui.isCompact ? '展开' : '迷你窗';
+    document.getElementById('labelCompact').textContent = ui.isCompact ? '返回大窗' : '迷你窗';
     document.getElementById('btnCycleOpacity').classList.toggle('hidden', !hostInfo.desktopHost || !ui.isCompact);
     document.getElementById('labelOpacity').textContent = `${Math.round((hostInfo.opacity || 1) * 100)}%`;
     document.getElementById('btnClearSearch').classList.toggle('hidden', !ui.searchQuery);
@@ -513,7 +517,7 @@
     document.body.classList.toggle('compact-mode', ui.isCompact);
     document.body.classList.toggle('sidebar-hidden', ui.sidebarHidden);
     document.body.classList.toggle('mobile-side-open', ui.mobileSideOpen);
-    document.body.classList.toggle('view-schedule', !ui.isCompact && ui.view === 'schedule' && !ui.searchQuery);
+    document.body.classList.toggle('view-schedule', ui.view === 'schedule' && !ui.searchQuery);
     const sbd = document.getElementById('sideBackdrop');
     if (sbd) {
       if (ui.mobileSideOpen) {
@@ -601,6 +605,7 @@
       anim = nextIdx > prevIdx ? 'right' : 'left';
     }
     ui.view = nextView;
+    ui.compactTab = nextView;
     ui.selectedCourseId = nextCourseId || null;
     ui.mobileSideOpen = false;
     renderAll(anim);
@@ -609,9 +614,7 @@
   function renderAll(animateView) {
     renderChrome();
     const vp = document.getElementById('viewport');
-    if (ui.isCompact) {
-      vp.innerHTML = renderCompactView();
-    } else if (ui.view === 'schedule' && !ui.searchQuery) {
+    if (ui.view === 'schedule' && !ui.searchQuery) {
       vp.innerHTML = renderScheduleView();
     } else if (ui.view === 'exams' && !ui.searchQuery) {
       vp.innerHTML = renderExamsView();
@@ -640,7 +643,7 @@
       if (tb) tb.classList.remove('scrolled');
     }
     syncSegmentedThumb(vp.querySelector('.segmented'), 'main');
-    if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) {
+    if (ui.view === 'schedule' && !ui.searchQuery) {
       fitTimetableToViewport();
     }
   }
@@ -1527,16 +1530,16 @@
     const notes = (state.notes || []).filter(n => n.courseId === courseId)
       .sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
     return `
-      <div class="section-head" style="margin:14px 0 2px">
+      <div class="section-head" style="margin:16px 0 6px">
         <span class="section-title">笔记</span>
         <span class="section-count tabular">${notes.length}</span>
-        <button class="link-btn" data-open-notes="${esc(courseId)}">记笔记</button>
+        <button type="button" class="note-cta-btn" data-open-notes="${esc(courseId)}">${ICO.pen}<span>记笔记</span></button>
       </div>
       ${notes.length ? `<div class="note-list">${notes.slice(0, 3).map(n => `
         <div class="note-item note-preview" data-open-notes="${esc(courseId)}">
           <div class="note-meta"><span class="time">${esc(noteTimeText(n.updatedAt || n.createdAt))}</span></div>
           <div class="note-text-clamp">${esc(n.text)}</div>
-        </div>`).join('')}</div>` : '<div class="empty" style="padding:18px 0">还没有笔记</div>'}
+        </div>`).join('')}</div>` : `<button type="button" class="note-empty-cta" data-open-notes="${esc(courseId)}">${ICO.pen}<span>记录这门课的课堂重点或笔记</span></button>`}
     `;
   }
 
@@ -2254,10 +2257,8 @@
       b.addEventListener('click', () => {
         const tab = b.dataset.compactTab;
         ui.compactTab = tab;
-        if (!ui.isCompact) {
-          ui.view = tab;
-          ui.selectedCourseId = null;
-        }
+        ui.view = tab;
+        ui.selectedCourseId = null;
         renderAll(true);
       });
     });
@@ -2345,13 +2346,13 @@
 
     let resizeTimer = null;
     window.addEventListener('resize', () => {
-      if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
+      if (ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(renderAll, 120);
     });
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', () => {
-        if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
+        if (ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
       });
     }
 
