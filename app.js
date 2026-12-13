@@ -469,15 +469,15 @@
     const prev = kind === 'compact' ? lastCompactSegGeom : (kind === 'exam' ? lastExamSegGeom : lastSegGeom);
     if (prev && (prev.left !== nextLeft || prev.width !== nextWidth)) {
       thumb.classList.add('no-anim');
-      thumb.style.transform = `translateX(${prev.left}px)`;
+      thumb.style.left = `${prev.left}px`;
       thumb.style.width = `${prev.width}px`;
       void thumb.offsetWidth;
       thumb.classList.remove('no-anim');
-      thumb.style.transform = `translateX(${nextLeft}px)`;
+      thumb.style.left = `${nextLeft}px`;
       thumb.style.width = `${nextWidth}px`;
     } else {
       thumb.classList.add('no-anim');
-      thumb.style.transform = `translateX(${nextLeft}px)`;
+      thumb.style.left = `${nextLeft}px`;
       thumb.style.width = `${nextWidth}px`;
       requestAnimationFrame(() => thumb.classList.remove('no-anim'));
     }
@@ -2163,7 +2163,7 @@
   // Liquid Glass Fluid Parallax & Optical Rim Engine (Zero Idle CPU)
   // =========================================================================
   function initLiquidInteraction() {
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (window.matchMedia && (window.matchMedia('(prefers-reduced-motion: reduce)').matches || window.matchMedia('(hover: none)').matches)) return;
 
     const SELECTOR = '.circle-btn:not(.circle-sm), .pill-btn, .stepper, .search-pill, .fab, .class-card, .tt-block';
     const tracked = new Map();
