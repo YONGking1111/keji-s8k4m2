@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 7;
+  const UI_VERSION = 8;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -504,6 +504,7 @@
     document.body.classList.toggle('compact-mode', ui.isCompact);
     document.body.classList.toggle('sidebar-hidden', ui.sidebarHidden);
     document.body.classList.toggle('mobile-side-open', ui.mobileSideOpen);
+    document.body.classList.toggle('view-schedule', !ui.isCompact && ui.view === 'schedule' && !ui.searchQuery);
     const sbd = document.getElementById('sideBackdrop');
     if (sbd) {
       if (ui.mobileSideOpen) {
@@ -630,6 +631,9 @@
       if (tb) tb.classList.remove('scrolled');
     }
     syncSegmentedThumb(vp.querySelector('.segmented'), 'main');
+    if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) {
+      fitTimetableToViewport();
+    }
   }
 
   // =========================================================================
@@ -982,8 +986,92 @@
   }
 
   // =========================================================================
-  // View: weekly timetable
+  // View: weekly timetable (always fits 100% of visible days & periods cleanly)
   // =========================================================================
+  function getScheduleNowRowPos(periods) {
+    const nowMin = nowMinutes();
+    for (let i = 0; i < periods.length; i++) {
+      const s = timeToMin(periods[i].start);
+      const e = timeToMin(periods[i].end);
+      if (nowMin >= s && nowMin <= e) return i + (nowMin - s) / Math.max(1, e - s);
+      if (i < periods.length - 1 && nowMin > e && nowMin < timeToMin(periods[i + 1].start)) return i + 1;
+    }
+    return null;
+  }
+
+  function fitTimetableToViewport() {
+    const card = document.querySelector('.tt-card[data-max-p]');
+    if (!card) return;
+    const maxP = Math.max(1, Number(card.dataset.maxP) || 10);
+    const dayCount = Math.max(1, Number(card.dataset.days) || 7);
+    const isMobile = window.innerWidth <= 760;
+
+    const head = card.querySelector('.tt-head');
+    const headH = head ? head.getBoundingClientRect().height : (isMobile ? 40 : 52);
+    const cardTop = card.getBoundingClientRect().top;
+    const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 740;
+
+    let bottomReserve = isMobile ? 88 : 84;
+    if (isMobile) {
+      const bottomChrome = document.getElementById('iosBottomChrome');
+      if (bottomChrome) {
+        const br = bottomChrome.getBoundingClientRect();
+        if (br.height > 0) bottomReserve = Math.max(78, br.height + 4);
+      }
+    }
+
+    const availBodyH = vh - cardTop - headH - bottomReserve;
+    const minH = isMobile ? 21 : 30;
+    const maxH = isMobile ? 54 : 56;
+    const rowH = Math.max(minH, Math.min(maxH, Math.floor((availBodyH / maxP) * 10) / 10));
+
+    const scale = isMobile
+      ? Math.max(0.68, Math.min(1, rowH / 44))
+      : Math.max(0.76, Math.min(1, rowH / 52));
+    const narrowCol = isMobile && dayCount >= 7;
+
+    const pNumSize = isMobile ? +(8.5 + 3.0 * scale).toFixed(1) : +(10.5 + 2.0 * scale).toFixed(1);
+    const pTimeSize = isMobile ? +(7.0 + 1.8 * scale).toFixed(1) : +(8.5 + 1.5 * scale).toFixed(1);
+    const nameSize = isMobile
+      ? +((narrowCol ? 7.8 : 8.8) + 2.8 * scale).toFixed(1)
+      : +(10.2 + 2.3 * scale).toFixed(1);
+    const locSize = isMobile
+      ? +((narrowCol ? 6.8 : 7.6) + 2.0 * scale).toFixed(1)
+      : +(9.2 + 1.8 * scale).toFixed(1);
+    const padV = rowH < 32 ? 2 : (isMobile ? 3 : 5);
+    const padH = isMobile ? (narrowCol ? 3 : 4) : 8;
+    const inset = isMobile ? 1.5 : 3;
+    const gap = rowH < 32 ? 1.5 : (isMobile ? 2 : 3);
+
+    card.style.setProperty('--tt-row-h', `${rowH}px`);
+    card.style.setProperty('--tt-p-num', `${pNumSize}px`);
+    card.style.setProperty('--tt-p-time', `${pTimeSize}px`);
+    card.style.setProperty('--tt-name-size', `${nameSize}px`);
+    card.style.setProperty('--tt-name-lh', isMobile ? '1.14' : '1.24');
+    card.style.setProperty('--tt-loc-size', `${locSize}px`);
+    card.style.setProperty('--tt-pad-v', `${padV}px`);
+    card.style.setProperty('--tt-pad-h', `${padH}px`);
+    card.style.setProperty('--tt-block-inset', `${inset}px`);
+    card.style.setProperty('--tt-block-rad', isMobile ? '7px' : '9px');
+    card.style.setProperty('--tt-border-w', isMobile ? '2.5px' : '3px');
+    card.classList.toggle('tt-ultra-compact', isMobile && rowH < 25);
+
+    card.querySelectorAll('.tt-block[data-slot-start]').forEach(el => {
+      const s = Number(el.dataset.slotStart) || 1;
+      const e = Number(el.dataset.slotEnd) || s;
+      const top = Math.round(((s - 1) * rowH + gap) * 10) / 10;
+      const h = Math.max(16, Math.round(((e - s + 1) * rowH - gap * 2) * 10) / 10);
+      el.style.top = `${top}px`;
+      el.style.height = `${h}px`;
+    });
+
+    const nowEl = card.querySelector('.tt-now[data-now-pos]');
+    if (nowEl) {
+      const pos = Number(nowEl.dataset.nowPos);
+      if (!isNaN(pos)) nowEl.style.top = `${Math.round(pos * rowH)}px`;
+    }
+  }
+
   function renderScheduleView() {
     const curWeek = getCurrentWeek();
     const dates = getWeekDates(ui.viewWeek);
@@ -992,18 +1080,14 @@
     const periodsAll = state.periods || DEFAULTS.PERIODS;
     const maxP = state.settings.showEveningPeriods ? periodsAll.length : 10;
     const periods = periodsAll.slice(0, maxP);
-    const rowH = 52;
-    const cols = `60px repeat(${days.length}, minmax(0, 1fr))`;
+    const isMobile = window.innerWidth <= 760;
+    const rowH = isMobile ? (maxP > 10 ? 29 : 40) : (maxP > 10 ? 40 : 52);
+    const axisW = isMobile ? '30px' : '60px';
+    const cols = `${axisW} repeat(${days.length}, minmax(0, 1fr))`;
     const isDark = state.settings.theme === 'dark';
 
-    const nowMin = nowMinutes();
-    let nowTop = null;
-    for (let i = 0; i < periods.length; i++) {
-      const s = timeToMin(periods[i].start);
-      const e = timeToMin(periods[i].end);
-      if (nowMin >= s && nowMin <= e) { nowTop = Math.round(i * rowH + ((nowMin - s) / Math.max(1, e - s)) * rowH); break; }
-      if (i < periods.length - 1 && nowMin > e && nowMin < timeToMin(periods[i + 1].start)) { nowTop = (i + 1) * rowH; break; }
-    }
+    const nowPos = getScheduleNowRowPos(periods);
+    const nowTop = nowPos !== null ? Math.round(nowPos * rowH) : null;
 
     return `
       <div class="content content-wide">
@@ -1021,7 +1105,7 @@
           </div>
         </div>
 
-        <div class="tt-card">
+        <div class="tt-card" data-max-p="${maxP}" data-days="${days.length}" style="--tt-row-h:${rowH}px">
           <div class="tt-head" style="grid-template-columns:${cols}">
             <div class="tt-corner tabular">${days[0].month}月</div>
             ${days.map(d => `
@@ -1046,8 +1130,9 @@
               const blocks = items.map(item => {
                 const s = Math.max(1, item.slot.start);
                 const e = Math.min(maxP, item.slot.end);
-                const top = (s - 1) * rowH + 3;
-                const h = (e - s + 1) * rowH - 6;
+                const gap = isMobile ? 2 : 3;
+                const top = (s - 1) * rowH + gap;
+                const h = Math.max(16, (e - s + 1) * rowH - gap * 2);
                 const st = getCourseStats(item.course.id);
                 const color = item.course.color;
                 const bg = hexToRgba(color, isDark ? 0.26 : 0.15);
@@ -1055,6 +1140,7 @@
                 const ink = isDark ? mixColor(color, 255, 0.45) : mixColor(color, 0, 0.38);
                 return `
                   <div class="tt-block" data-open-course="${esc(item.course.id)}"
+                    data-slot-start="${s}" data-slot-end="${e}"
                     style="top:${top}px;height:${h}px;--c:${esc(color)};--c-bg:${bg};--c-bg-h:${bgH};--c-ink:${ink}"
                     title="${esc(item.course.name)}  ${item.startTime}–${item.endTime}  ${esc(item.slot.location || '')}">
                     <div class="tt-block-top">
@@ -1068,7 +1154,7 @@
               return `
                 <div class="tt-col">
                   ${rows}
-                  ${d.isToday && nowTop !== null && ui.viewWeek === curWeek ? `<div class="tt-now" style="top:${nowTop}px"></div>` : ''}
+                  ${d.isToday && nowTop !== null && ui.viewWeek === curWeek ? `<div class="tt-now" data-now-pos="${nowPos}" style="top:${nowTop}px"></div>` : ''}
                   ${blocks}
                 </div>
               `;
@@ -2087,9 +2173,15 @@
 
     let resizeTimer = null;
     window.addEventListener('resize', () => {
+      if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(renderAll, 120);
     });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => {
+        if (!ui.isCompact && ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
+      });
+    }
 
     // Keep "next class" and time line current
     setInterval(() => {

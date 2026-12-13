@@ -975,19 +975,22 @@ html[data-theme="dark"] .class-card.lg-hot {
 
 .tt-body { display: grid; }
 .tt-p-cell {
-  height: 52px;
+  height: var(--tt-row-h, 52px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
   border-bottom: 1px solid var(--sep);
+  overflow: hidden;
 }
 .tt-p-cell:last-child { border-bottom: none; }
-.tt-p-num { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
-.tt-p-time { font-size: 10px; color: var(--ink-3); }
+.tt-p-num { font-size: var(--tt-p-num, 12.5px); font-weight: 600; line-height: 1.05; color: var(--ink-2); }
+.tt-p-time { font-size: var(--tt-p-time, 10px); line-height: 1.05; color: var(--ink-3); }
+.tt-card.tt-ultra-compact .tt-p-time { display: none; }
 
 .tt-col { position: relative; border-left: 1px solid var(--sep); }
-.tt-grid-row { height: 52px; border-bottom: 1px solid var(--sep); }
+.tt-grid-row { height: var(--tt-row-h, 52px); border-bottom: 1px solid var(--sep); }
 .tt-grid-row:last-child { border-bottom: none; }
 .tt-grid-row.lunch-after { border-bottom: 1px dashed var(--sep-strong); }
 
@@ -996,14 +999,14 @@ html[data-theme="dark"] .class-card.lg-hot {
 
 .tt-block {
   position: absolute;
-  left: 3px;
-  right: 3px;
-  border-radius: 9px;
-  padding: 5px 8px;
+  left: var(--tt-block-inset, 3px);
+  right: var(--tt-block-inset, 3px);
+  border-radius: var(--tt-block-rad, 9px);
+  padding: var(--tt-pad-v, 5px) var(--tt-pad-h, 8px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  border-left: 3px solid var(--c);
+  border-left: var(--tt-border-w, 3px) solid var(--c);
   background: var(--c-bg);
   overflow: hidden;
   cursor: pointer;
@@ -1018,14 +1021,14 @@ html[data-theme="dark"] .tt-block.lg-hot {
   box-shadow: var(--sh-x, 0px) var(--sh-y, 8px) 20px rgba(0, 0, 0, 0.48);
 }
 .tt-block:active { transform: scale(0.98); }
-.tt-block-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px; }
+.tt-block-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 2px; min-height: 0; }
 .tt-block-name {
-  font-size: 12.5px;
+  font-size: var(--tt-name-size, 12.5px);
   font-weight: 600;
-  line-height: 1.28;
+  line-height: var(--tt-name-lh, 1.24);
   color: var(--c-ink);
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
@@ -1046,9 +1049,10 @@ html[data-theme="dark"] .tt-block.lg-hot {
   transition: transform 180ms var(--spring);
 }
 .tt-block-loc {
-  font-size: 11px;
+  font-size: var(--tt-loc-size, 11px);
+  line-height: 1.12;
   color: var(--c-ink);
-  opacity: 0.8;
+  opacity: 0.82;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1417,6 +1421,17 @@ body.compact-mode .fab { width: 46px; height: 46px; }
     background: var(--card);
     box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.12);
   }
+  /* Active state for mobile Weekends / Evening toggles (prevents white-on-white blank button) */
+  .week-bar .pill-btn.on {
+    background: var(--ink);
+    color: var(--card);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 8px rgba(0, 0, 0, 0.14);
+  }
+  html[data-theme="dark"] .week-bar .pill-btn.on {
+    background: var(--ink);
+    color: var(--bg);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  }
 
   .mobile-course-pill {
     height: 36px;
@@ -1746,14 +1761,77 @@ body.compact-mode .fab { width: 46px; height: 46px; }
   .cc-time { font-size: 19px; }
   .group, .tt-card { border-radius: 20px; }
 
-  .tt-card { overflow-x: auto; -webkit-overflow-scrolling: touch; }
-  .tt-head, .tt-body { min-width: 620px; }
-  .tt-corner, .tt-periods {
-    position: sticky;
-    left: 0;
-    z-index: 6;
-    background: var(--card);
-    box-shadow: 1px 0 0 var(--sep);
+  .tt-card {
+    overflow: hidden;
+    border-radius: 16px;
+  }
+  .tt-head, .tt-body {
+    width: 100%;
+    min-width: 0;
+  }
+  body.view-schedule .ios-large-header {
+    padding: 2px 14px 6px;
+  }
+  body.view-schedule .ios-large-title {
+    font-size: 26px;
+  }
+  body.view-schedule .viewport {
+    padding: 0 8px calc(86px + env(safe-area-inset-bottom, 0px));
+  }
+  .week-bar {
+    gap: 6px;
+    margin: 0 2px 8px;
+  }
+  .week-bar .stepper {
+    height: 32px;
+    padding: 0 2px;
+  }
+  .week-bar .step-btn {
+    width: 26px;
+    height: 26px;
+  }
+  .week-bar .step-label {
+    font-size: 13px;
+    min-width: 56px;
+    padding: 0 4px;
+  }
+  .week-actions {
+    gap: 6px;
+  }
+  .week-bar .pill-btn.pill-sm {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+  .week-bar .pill-btn.pill-sm svg {
+    width: 13px;
+    height: 13px;
+  }
+  .tt-corner {
+    font-size: 10px;
+    font-weight: 600;
+  }
+  .tt-day {
+    padding: 5px 1px;
+    gap: 1px;
+  }
+  .tt-day-w {
+    font-size: 10px;
+  }
+  .tt-day-d {
+    width: 21px;
+    height: 21px;
+    font-size: 12.5px;
+  }
+  .tt-block-name {
+    word-break: break-all;
+  }
+  .tt-block-count {
+    min-width: 13px;
+    height: 13px;
+    padding: 0 3px;
+    font-size: 8.5px;
   }
 
   /* 5. Native iOS Liquid Glass Bottom Sheets (UISheetPresentationController physics + swipe grabber) */
