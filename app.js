@@ -1,0 +1,2313 @@
+(function () {
+  'use strict';
+
+  const DEFAULTS = window.COURSEFLOW_DEFAULTS;
+  const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const UI_VERSION = 4;
+
+  const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICO = {
+    plus: svg('<path d="M12 5v14M5 12h14"/>', 2),
+    x: svg('<path d="M17 7L7 17M7 7l10 10"/>', 1.8),
+    check: svg('<polyline points="20 6 9 17 4 12"/>', 2.6),
+    chevronRight: svg('<polyline points="9 6 15 12 9 18"/>', 1.8),
+    prev: svg('<polyline points="15 18 9 12 15 6"/>', 1.8),
+    next: svg('<polyline points="9 18 15 12 9 6"/>', 1.8)
+  };
+
+  let state = null;
+  let isLocalServer = false;
+  let hostInfo = { desktopHost: false, mode: 'full', pinned: false, opacity: 1.0, stayInTray: false };
+  let ui = {
+    view: 'tasks',
+    selectedCourseId: null,
+    taskTab: 'pending',
+    compactTab: 'tasks',
+    isCompact: false,
+    sidebarHidden: false,
+    mobileSideOpen: false,
+    searchQuery: '',
+    viewWeek: 14,
+    drawerMode: null,
+    drawerPayload: null,
+    examDrawerTab: 'review'
+  };
+
+  let courseDraft = null;
+  let newTaskDraft = null;
+  let examDraft = null;
+  let saveTimer = null;
+  let lastSaveFailed = false;
+  let drawerAnimToken = 0;
+  let modalAnimToken = 0;
+  let lastSegGeom = null;
+  let lastCompactSegGeom = null;
+  let lastExamSegGeom = null;
+  let pendingCompleteTimers = new Set();
+
+  // =========================================================================
+  // Utilities
+  // =========================================================================
+  function uid(prefix) {
+    return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function parseHex(hex) {
+    const clean = (hex || '#888888').replace('#', '');
+    const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean;
+    const n = parseInt(full, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function hexToRgba(hex, alpha) {
+    const [r, g, b] = parseHex(hex);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function mixColor(hex, target, amt) {
+    const f = c => Math.round(c + (target - c) * amt);
+    const [r, g, b] = parseHex(hex);
+    return `rgb(${f(r)}, ${f(g)}, ${f(b)})`;
+  }
+
+  function isoOf(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function todayIso() { return isoOf(new Date()); }
+
+  function parseDate(iso) {
+    if (!iso) return null;
+    const p = iso.split('-').map(Number);
+    if (p.length !== 3 || p.some(isNaN)) return null;
+    return new Date(p[0], p[1] - 1, p[2]);
+  }
+
+  function getTodayWeekday() {
+    const d = new Date().getDay();
+    return d === 0 ? 7 : d;
+  }
+
+  function getCurrentWeek() {
+    const start = parseDate(state.semester.startDate) || new Date(2026, 8, 7);
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const wk = Math.floor((now - start) / 86400000 / 7) + 1;
+    return Math.max(1, Math.min(state.semester.totalWeeks || 20, wk));
+  }
+
+  function getWeekDates(weekNum) {
+    const start = parseDate(state.semester.startDate) || new Date(2026, 8, 7);
+    const mon = new Date(start.getTime());
+    mon.setDate(mon.getDate() + (weekNum - 1) * 7);
+    const out = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(mon.getTime());
+      d.setDate(mon.getDate() + i);
+      out.push({ day: i + 1, month: d.getMonth() + 1, dayOfMonth: d.getDate(), isToday: isoOf(d) === todayIso() });
+    }
+    return out;
+  }
+
+  function isSlotInWeek(slot, wk) {
+    if (!slot.weeks || !slot.weeks.trim()) return true;
+    const txt = slot.weeks.trim();
+    if (txt.includes('单') && wk % 2 === 0) return false;
+    if (txt.includes('双') && wk % 2 !== 0) return false;
+    const clean = txt.replace(/[单双周\s]/g, '');
+    if (!clean) return true;
+    for (const part of clean.split(/[,，]/)) {
+      if (part.includes('-')) {
+        const [a, b] = part.split('-').map(Number);
+        if (!isNaN(a) && !isNaN(b) && wk >= a && wk <= b) return true;
+      } else if (Number(part) === wk) return true;
+    }
+    return false;
+  }
+
+  function timeToMin(hhmm) {
+    const [h, m] = String(hhmm || '00:00').split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  }
+
+  function nowMinutes() {
+    const n = new Date();
+    return n.getHours() * 60 + n.getMinutes();
+  }
+
+  function getPeriod(num) {
+    return (state.periods || DEFAULTS.PERIODS).find(p => p.num === Number(num)) || { num, start: '08:00', end: '08:45' };
+  }
+
+  function getCourse(id) {
+    return state.courses.find(c => c.id === id) || null;
+  }
+
+  function courseShort(c) {
+    return c ? (c.shortName || c.name) : '';
+  }
+
+  function getCourseStats(courseId) {
+    const list = state.tasks.filter(t => t.courseId === courseId);
+    const done = list.filter(t => t.status === 'done').length;
+    return { total: list.length, done, pending: list.length - done, pct: list.length ? Math.round((done / list.length) * 100) : 0 };
+  }
+
+  function getDueInfo(task) {
+    if (!task.dueDate) return { text: '', cls: '', sort: 999999 };
+    const due = parseDate(task.dueDate);
+    if (!due) return { text: '', cls: '', sort: 999999 };
+    const diff = Math.round((due - parseDate(todayIso())) / 86400000);
+    if (task.status === 'done') return { text: `${due.getMonth() + 1}月${due.getDate()}日`, cls: '', sort: diff };
+    if (diff < 0) return { text: `逾期 ${Math.abs(diff)} 天`, cls: 'overdue', sort: diff };
+    if (diff === 0) return { text: '今天', cls: 'soon', sort: 0 };
+    if (diff === 1) return { text: '明天', cls: 'soon', sort: 1 };
+    if (diff === 2) return { text: '后天', cls: '', sort: 2 };
+    return { text: `${due.getMonth() + 1}月${due.getDate()}日`, cls: '', sort: diff };
+  }
+
+  function getDayClasses(dayNum, wk) {
+    const list = [];
+    for (const c of state.courses) {
+      for (const s of (c.slots || [])) {
+        if (Number(s.day) === Number(dayNum) && isSlotInWeek(s, wk)) {
+          const p1 = getPeriod(s.start);
+          const p2 = getPeriod(s.end);
+          list.push({ course: c, slot: s, startMin: timeToMin(p1.start), endMin: timeToMin(p2.end), startTime: p1.start, endTime: p2.end });
+        }
+      }
+    }
+    return list.sort((a, b) => a.slot.start - b.slot.start);
+  }
+
+  // Today (if classes remain) or the next day that has classes
+  function getClassDayPreview() {
+    const wk = getCurrentWeek();
+    const today = getTodayWeekday();
+    const list = getDayClasses(today, wk);
+    if (list.length && list.some(i => i.endMin >= nowMinutes())) {
+      return { label: `今天 · ${DAY_NAMES[today]}`, list, isToday: true };
+    }
+    for (let off = 1; off <= 7; off++) {
+      const d = ((today - 1 + off) % 7) + 1;
+      const cand = getDayClasses(d, today + off > 7 ? wk + 1 : wk);
+      if (cand.length) {
+        return { label: off === 1 ? `明天 · ${DAY_NAMES[d]}` : DAY_NAMES[d], list: cand, isToday: false };
+      }
+    }
+    return null;
+  }
+
+  function toast(msg, actionLabel, onAction) {
+    const stack = document.getElementById('toastStack');
+    // Keep at most 1 active toast so stack stays clean and Apple-minimal
+    stack.innerHTML = '';
+    const el = document.createElement('div');
+    el.className = 'toast';
+    const text = document.createElement('span');
+    text.textContent = msg;
+    el.appendChild(text);
+    if (actionLabel && typeof onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', () => {
+        el.remove();
+        onAction();
+      });
+      el.appendChild(btn);
+    }
+    stack.appendChild(el);
+    const ms = actionLabel ? 3600 : 2100;
+    setTimeout(() => {
+      if (!el.isConnected) return;
+      el.classList.add('out');
+      setTimeout(() => el.remove(), 180);
+    }, ms);
+  }
+
+  // =========================================================================
+  // Persistence & host
+  // =========================================================================
+  async function apiPost(url, payload) {
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {})
+      });
+      return await r.json();
+    } catch { return { ok: false }; }
+  }
+
+  async function loadState() {
+    const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+    if (isLocalHost) {
+      try {
+        const h = await fetch('./api/health');
+        if (h.ok) {
+          const hj = await h.json();
+          if (hj && hj.ok) {
+            isLocalServer = true;
+            Object.assign(hostInfo, hj);
+          }
+        }
+      } catch { }
+    }
+
+    document.body.classList.toggle('web-mode', !isLocalServer);
+
+    if (isLocalServer) {
+      try {
+        const r = await fetch('./api/state');
+        if (r.ok) {
+          const d = await r.json();
+          if (d && !d.empty && Array.isArray(d.courses)) {
+            state = d;
+            normalizeState();
+            return;
+          }
+        }
+      } catch { }
+    }
+
+    try {
+      const cached = localStorage.getItem('courseflow_state_v2');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed && Array.isArray(parsed.courses)) {
+          state = parsed;
+          normalizeState();
+          if (isLocalServer) saveStateNow();
+          return;
+        }
+      }
+    } catch { }
+
+    state = DEFAULTS.createInitialState();
+    normalizeState();
+    await saveStateNow();
+  }
+
+  function normalizeState() {
+    if (!state.semester) state.semester = { name: '2026秋季', startDate: '2026-09-07', totalWeeks: 18 };
+    if (!state.settings) state.settings = {};
+    if (state.settings.showWeekends === undefined) state.settings.showWeekends = true;
+    if (state.settings.showEveningPeriods === undefined) state.settings.showEveningPeriods = false;
+    if (state.settings.uiVersion !== UI_VERSION) {
+      state.settings.theme = 'light';
+      state.settings.uiVersion = UI_VERSION;
+      setTimeout(saveState, 0);
+    }
+    if (!state.periods || !state.periods.length) state.periods = DEFAULTS.PERIODS;
+    if (!Array.isArray(state.courses)) state.courses = [];
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+    if (!Array.isArray(state.exams)) {
+      const def = DEFAULTS.createInitialState();
+      state.exams = def.exams || [];
+      setTimeout(saveState, 0);
+    }
+    ui.viewWeek = getCurrentWeek();
+  }
+
+  function saveState() {
+    try { localStorage.setItem('courseflow_state_v2', JSON.stringify(state)); } catch { }
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveStateNow, 160);
+  }
+
+  async function saveStateNow() {
+    let ok = true;
+    try {
+      localStorage.setItem('courseflow_state_v2', JSON.stringify(state));
+      if (isLocalServer) {
+        const r = await fetch('./api/state', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(state)
+        });
+        ok = r.ok;
+      }
+    } catch { ok = false; }
+    if (!ok && !lastSaveFailed) toast('保存失败');
+    lastSaveFailed = !ok;
+  }
+
+  function applyTheme(theme) {
+    state.settings.theme = theme === 'dark' ? 'dark' : 'light';
+    const dark = state.settings.theme === 'dark';
+    document.documentElement.setAttribute('data-theme', state.settings.theme);
+    const meta = document.getElementById('metaThemeColor');
+    if (meta) meta.setAttribute('content', dark ? '#000000' : '#f2f2f7');
+    const appleStatus = document.getElementById('metaAppleStatus');
+    if (appleStatus) appleStatus.setAttribute('content', dark ? 'black-translucent' : 'default');
+    document.getElementById('icoSun').classList.toggle('hidden', !dark);
+    document.getElementById('icoMoon').classList.toggle('hidden', dark);
+    const sunM = document.getElementById('icoSunM');
+    const moonM = document.getElementById('icoMoonM');
+    if (sunM) sunM.classList.toggle('hidden', !dark);
+    if (moonM) moonM.classList.toggle('hidden', dark);
+    if (hostInfo.desktopHost) apiPost('./api/window/theme', { dark });
+  }
+
+  // =========================================================================
+  // Sidebar & chrome
+  // =========================================================================
+  function renderHero() {
+    const pending = state.tasks.filter(t => t.status !== 'done').length;
+    const done = state.tasks.length - pending;
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const days = new Date(y, m + 1, 0).getDate();
+    const counts = {};
+    for (const t of state.tasks) {
+      if (!t.completedAt) continue;
+      const d = new Date(t.completedAt);
+      if (d.getFullYear() === y && d.getMonth() === m) counts[d.getDate()] = (counts[d.getDate()] || 0) + 1;
+    }
+    let dots = '';
+    for (let day = 1; day <= days; day++) {
+      const c = counts[day] || 0;
+      let cls = 'heat-dot';
+      if (day > now.getDate()) cls += ' future';
+      else if (c) cls += ` l${Math.min(3, c)}`;
+      if (day === now.getDate()) cls += ' today';
+      dots += `<span class="${cls}" title="${m + 1}月${day}日 完成 ${c} 项"></span>`;
+    }
+    return `
+      <div class="hero-top">
+        <span class="hero-label">待完成</span>
+        <span class="hero-side tabular">已完成 ${done}</span>
+      </div>
+      <div class="hero-num tabular">${pending}</div>
+      <div class="hero-month">${m + 1}月</div>
+      <div class="heat">${dots}</div>
+    `;
+  }
+
+  function renderChrome() {
+    const wk = getCurrentWeek();
+    document.getElementById('heroCard').innerHTML = renderHero();
+    document.getElementById('navPendingCount').textContent = state.tasks.filter(t => t.status !== 'done').length || '';
+    document.getElementById('navWeekLabel').textContent = `第${wk}周`;
+    const upcomingExams = (state.exams || []).filter(ex => !isExamPast(ex)).length;
+    const examBadge = document.getElementById('navExamCount');
+    if (examBadge) examBadge.textContent = upcomingExams || '';
+    document.getElementById('semesterLabel').textContent = state.semester.name;
+
+    document.querySelector('[data-nav="tasks"]').classList.toggle('active', ui.view === 'tasks' && !ui.selectedCourseId);
+    document.querySelector('[data-nav="schedule"]').classList.toggle('active', ui.view === 'schedule');
+    const navExams = document.querySelector('[data-nav="exams"]');
+    if (navExams) navExams.classList.toggle('active', ui.view === 'exams');
+
+    document.getElementById('sidebarCourses').innerHTML = state.courses.map(c => {
+      const st = getCourseStats(c.id);
+      const active = ui.view === 'tasks' && ui.selectedCourseId === c.id;
+      return `
+        <button class="side-row ${active ? 'active' : ''}" data-pick-course="${esc(c.id)}" title="${esc(c.name)}">
+          <span class="row-ico"><span class="course-swatch" style="background:${esc(c.color)}"></span></span>
+          <span class="row-label">${esc(courseShort(c))}</span>
+          <span class="row-count tabular">${st.pending || ''}</span>
+        </button>
+      `;
+    }).join('');
+
+    let title = '全部任务';
+    if (ui.searchQuery) title = '搜索结果';
+    else if (ui.view === 'schedule') title = '一周课表';
+    else if (ui.view === 'exams') title = '考试安排';
+    else if (ui.selectedCourseId) title = (getCourse(ui.selectedCourseId) || {}).name || '全部任务';
+    document.getElementById('pageTitle').textContent = title;
+
+    document.getElementById('btnPinWindow').classList.toggle('active', !!hostInfo.pinned);
+    document.getElementById('labelCompact').textContent = ui.isCompact ? '展开' : '迷你窗';
+    document.getElementById('btnCycleOpacity').classList.toggle('hidden', !hostInfo.desktopHost || !ui.isCompact);
+    document.getElementById('labelOpacity').textContent = `${Math.round((hostInfo.opacity || 1) * 100)}%`;
+    document.getElementById('btnClearSearch').classList.toggle('hidden', !ui.searchQuery);
+
+    document.body.classList.toggle('compact-mode', ui.isCompact);
+    document.body.classList.toggle('sidebar-hidden', ui.sidebarHidden);
+    document.body.classList.toggle('mobile-side-open', ui.mobileSideOpen);
+    const sbd = document.getElementById('sideBackdrop');
+    if (sbd) {
+      if (ui.mobileSideOpen) {
+        sbd.classList.remove('hidden');
+        void sbd.offsetWidth;
+        sbd.classList.add('open');
+      } else {
+        sbd.classList.remove('open');
+        setTimeout(() => { if (!ui.mobileSideOpen) sbd.classList.add('hidden'); }, 220);
+      }
+    }
+    const activeTopTab = ui.isCompact ? ui.compactTab : ui.view;
+    document.querySelectorAll('#compactSwitcher .seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.compactTab === activeTopTab);
+    });
+    syncSegmentedThumb(document.getElementById('compactSwitcher'), 'compact');
+  }
+
+  function syncSegmentedThumb(container, kind) {
+    if (!container) return;
+    const thumb = container.querySelector('.seg-thumb');
+    const active = container.querySelector('.seg-btn.active');
+    if (!thumb || !active) return;
+    const nextLeft = active.offsetLeft;
+    const nextWidth = active.offsetWidth;
+    if (!nextWidth) return;
+
+    const prev = kind === 'compact' ? lastCompactSegGeom : (kind === 'exam' ? lastExamSegGeom : lastSegGeom);
+    if (prev && (prev.left !== nextLeft || prev.width !== nextWidth)) {
+      thumb.classList.add('no-anim');
+      thumb.style.transform = `translateX(${prev.left}px)`;
+      thumb.style.width = `${prev.width}px`;
+      void thumb.offsetWidth;
+      thumb.classList.remove('no-anim');
+      thumb.style.transform = `translateX(${nextLeft}px)`;
+      thumb.style.width = `${nextWidth}px`;
+    } else {
+      thumb.classList.add('no-anim');
+      thumb.style.transform = `translateX(${nextLeft}px)`;
+      thumb.style.width = `${nextWidth}px`;
+      requestAnimationFrame(() => thumb.classList.remove('no-anim'));
+    }
+
+    if (kind === 'compact') lastCompactSegGeom = { left: nextLeft, width: nextWidth };
+    else if (kind === 'exam') lastExamSegGeom = { left: nextLeft, width: nextWidth };
+    else lastSegGeom = { left: nextLeft, width: nextWidth };
+  }
+
+  function renderAll(animateView) {
+    renderChrome();
+    const vp = document.getElementById('viewport');
+    if (ui.isCompact) {
+      vp.innerHTML = renderCompactView();
+    } else if (ui.view === 'schedule' && !ui.searchQuery) {
+      vp.innerHTML = renderScheduleView();
+    } else if (ui.view === 'exams' && !ui.searchQuery) {
+      vp.innerHTML = renderExamsView();
+    } else {
+      vp.innerHTML = renderTasksView();
+    }
+    if (animateView) {
+      const box = vp.firstElementChild;
+      if (box) box.classList.add('view-enter');
+      vp.scrollTop = 0;
+      const tb = document.querySelector('.topbar');
+      if (tb) tb.classList.remove('scrolled');
+    }
+    syncSegmentedThumb(vp.querySelector('.segmented'), 'main');
+  }
+
+  // =========================================================================
+  // Task list helpers
+  // =========================================================================
+  function sortTasks(list) {
+    return [...list].sort((a, b) => {
+      const da = a.status === 'done' ? 1 : 0;
+      const db = b.status === 'done' ? 1 : 0;
+      if (da !== db) return da - db;
+      if (da === 1) return String(b.completedAt || '').localeCompare(String(a.completedAt || ''));
+      const ia = a.priority === 'high' ? 0 : 1;
+      const ib = b.priority === 'high' ? 0 : 1;
+      if (ia !== ib) return ia - ib;
+      return getDueInfo(a).sort - getDueInfo(b).sort;
+    });
+  }
+
+  function filterTasks(base, tab) {
+    const q = ui.searchQuery.trim().toLowerCase();
+    let list = base;
+    if (q) {
+      list = list.filter(t => {
+        const c = getCourse(t.courseId);
+        return (t.title || '').toLowerCase().includes(q)
+          || (t.note || '').toLowerCase().includes(q)
+          || (c && ((c.name || '').toLowerCase().includes(q) || (c.shortName || '').toLowerCase().includes(q)));
+      });
+    }
+    if (tab === 'pending') list = list.filter(t => t.status !== 'done');
+    else if (tab === 'important') list = list.filter(t => t.status !== 'done' && t.priority === 'high');
+    else if (tab === 'done') list = list.filter(t => t.status === 'done');
+    return sortTasks(list);
+  }
+
+  function renderTaskRow(task, hideCourse) {
+    const course = getCourse(task.courseId);
+    const due = getDueInfo(task);
+    const isDone = task.status === 'done';
+    const subs = task.subtasks || [];
+    const subDone = subs.filter(s => s.done).length;
+    const meta = [];
+    if (!hideCourse && course) {
+      meta.push(`<span class="meta-course"><span class="dot" style="background:${esc(course.color)}"></span>${esc(courseShort(course))}</span>`);
+    }
+    if (subs.length) meta.push(`<span class="tabular">${subDone}/${subs.length} 步</span>`);
+
+    return `
+      <div class="row task-row ${isDone ? 'done' : ''}" data-open-task="${esc(task.id)}">
+        <button class="check ${isDone ? 'checked' : ''}" data-toggle-task="${esc(task.id)}" title="${isDone ? '标记为未完成' : '标记为完成'}">${ICO.check}</button>
+        <div class="row-main">
+          <div class="row-title">
+            ${!isDone && task.priority === 'high' ? '<span class="flag-dot" title="重要"></span>' : ''}
+            <span class="row-title-text">${esc(task.title)}</span>
+          </div>
+          ${meta.length ? `<div class="row-meta">${meta.join('<span class="meta-sep">·</span>')}</div>` : ''}
+        </div>
+        ${due.text ? `<span class="row-due tabular ${due.cls}">${esc(due.text)}</span>` : ''}
+        <span class="row-chevron">${ICO.chevronRight}</span>
+      </div>
+    `;
+  }
+
+  function renderSegmented() {
+    const tabs = [['pending', '待办'], ['important', '重要'], ['done', '已完成']];
+    return `
+      <div class="segmented">
+        <span class="seg-thumb"></span>
+        ${tabs.map(([k, label]) => `<button class="seg-btn ${ui.taskTab === k ? 'active' : ''}" data-task-tab="${k}">${label}</button>`).join('')}
+      </div>
+    `;
+  }
+
+  function emptyText() {
+    if (ui.searchQuery) return '没有找到相关任务';
+    if (ui.taskTab === 'done') return '还没有完成的任务';
+    if (ui.taskTab === 'important') return '没有标记为重要的任务';
+    return '没有待办任务';
+  }
+
+  // =========================================================================
+  // View: tasks
+  // =========================================================================
+  function renderClassCards() {
+    const preview = getClassDayPreview();
+    if (!preview) return '';
+    const nowMin = nowMinutes();
+    return `
+      <div class="section-head">
+        <span class="section-title">${esc(preview.label)}</span>
+        <span class="section-count tabular">${preview.list.length} 节课</span>
+      </div>
+      <div class="class-cards">
+        ${preview.list.map(item => {
+          const st = getCourseStats(item.course.id);
+          const isNow = preview.isToday && nowMin >= item.startMin && nowMin <= item.endMin;
+          return `
+            <button class="class-card" data-open-course="${esc(item.course.id)}">
+              <div class="cc-top">
+                <span class="cc-time tabular ${isNow ? 'now' : ''}">${isNow ? '正在上课' : item.startTime}</span>
+                ${st.pending ? `<span class="cc-count tabular" title="待办任务">${st.pending}</span>` : ''}
+              </div>
+              <div class="cc-name">${esc(item.course.name)}</div>
+              <div class="cc-loc"><span class="dot" style="background:${esc(item.course.color)}"></span>${esc(item.slot.location || '地点待定')} · ${item.slot.start}-${item.slot.end}节</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  function renderCourseInfo(course) {
+    const st = getCourseStats(course.id);
+    const slotRows = (course.slots || []).map(s => {
+      const p1 = getPeriod(s.start);
+      const p2 = getPeriod(s.end);
+      return `
+        <div class="row info-row">
+          <span class="info-label">${DAY_NAMES[s.day]}</span>
+          <span class="info-value tabular">第 ${s.start}-${s.end} 节 · ${p1.start}–${p2.end} · ${esc(s.location || '地点待定')}</span>
+        </div>
+      `;
+    }).join('');
+    const courseExams = (state.exams || []).filter(ex => ex.courseId === course.id);
+    const examRows = courseExams.map(ex => {
+      const cd = getExamCountdown(ex);
+      return `
+        <div class="row info-row" data-open-exam="${esc(ex.id)}" style="cursor:pointer">
+          <span class="info-label">考试</span>
+          <span class="info-value tabular">${esc(formatExamDateShort(ex.date))} · ${esc(ex.time)} · ${esc(ex.location || '考场待定')}（${esc(cd.text)}）</span>
+        </div>
+      `;
+    }).join('');
+    return `
+      <div class="section-head">
+        <span class="section-title">课程信息</span>
+        <button class="link-btn" data-edit-course="${esc(course.id)}">编辑</button>
+      </div>
+      <div class="group">
+        ${slotRows || '<div class="row info-row"><span class="info-label">时间</span><span class="info-value">未设置</span></div>'}
+        ${examRows}
+        <div class="row info-row">
+          <span class="info-label">进度</span>
+          <span class="info-value tabular">
+            <span class="mini-bar"><span style="width:${st.pct}%;background:${esc(course.color)}"></span></span>
+            ${st.done}/${st.total}
+          </span>
+        </div>
+        ${course.note ? `<div class="row info-row"><span class="info-label">备注</span><span class="info-value">${esc(course.note)}</span></div>` : ''}
+      </div>
+    `;
+  }
+
+  function renderTasksView() {
+    const course = ui.selectedCourseId && !ui.searchQuery ? getCourse(ui.selectedCourseId) : null;
+    const scope = course ? state.tasks.filter(t => t.courseId === course.id) : state.tasks;
+    const list = filterTasks(scope, ui.taskTab);
+    const hasSamples = state.tasks.some(t => t.isSample);
+
+    let top = '';
+    if (course) top = renderCourseInfo(course);
+    else if (!ui.searchQuery) top = renderClassCards();
+
+    return `
+      <div class="content">
+        ${top}
+        <div class="section-head">
+          <span class="section-title">任务</span>
+          <span class="section-count tabular">${list.length}</span>
+          ${renderSegmented()}
+        </div>
+        <div class="group">
+          ${list.length ? list.map(t => renderTaskRow(t, !!course)).join('') : `<div class="empty">${emptyText()}</div>`}
+        </div>
+        ${hasSamples && !course && !ui.searchQuery ? `<div class="list-foot"><button class="link-btn danger" id="btnClearSamplesInline">清空示例任务</button></div>` : ''}
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // View: exams
+  // =========================================================================
+  function isExamPast(ex) {
+    const d = parseDate(ex.date);
+    if (!d) return false;
+    const today = parseDate(todayIso());
+    return d < today;
+  }
+
+  function getExamWeekday(iso) {
+    const d = parseDate(iso);
+    if (!d) return '';
+    const w = d.getDay();
+    return DAY_NAMES[w === 0 ? 7 : w];
+  }
+
+  function formatExamDateShort(iso) {
+    const d = parseDate(iso);
+    if (!d) return iso || '';
+    return `${String(d.getMonth() + 1).padStart(2, '0')}月${String(d.getDate()).padStart(2, '0')}日`;
+  }
+
+  function getExamCountdown(ex) {
+    const d = parseDate(ex.date);
+    if (!d) return { text: '', cls: '', diff: 9999 };
+    const diff = Math.round((d - parseDate(todayIso())) / 86400000);
+    if (diff < 0) return { text: '已结束', cls: '', diff };
+    if (diff === 0) return { text: '今天', cls: 'today', diff: 0 };
+    if (diff === 1) return { text: '明天', cls: 'today', diff: 1 };
+    if (diff <= 7) return { text: `${diff}天后`, cls: 'soon', diff };
+    return { text: `${diff}天后`, cls: '', diff };
+  }
+
+  function renderExamsView() {
+    const list = [...(state.exams || [])].sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    const upcoming = list.filter(ex => !isExamPast(ex));
+    const past = list.filter(ex => isExamPast(ex));
+
+    const renderRow = (ex) => {
+      const course = getCourse(ex.courseId);
+      const cd = getExamCountdown(ex);
+      const pastCls = cd.diff < 0 ? 'past' : '';
+      const wkLabel = ex.week ? `第${ex.week}周 ` : '';
+      const plan = ex.plan || [];
+      const planDone = plan.filter(p => p.done).length;
+      const metaParts = [
+        `<span>${esc(ex.location || '考场待定')}</span>`,
+        `<span>${esc(ex.time || '时间待定')}</span>`,
+        plan.length
+          ? `<span>复习 ${planDone}/${plan.length}</span>`
+          : `<span>${esc(ex.examType || '期末考试')}</span>`
+      ];
+      return `
+        <div class="row exam-row ${pastCls}" data-open-exam="${esc(ex.id)}">
+          <div class="exam-date-col tabular">
+            <span class="exam-date">${esc(formatExamDateShort(ex.date))}</span>
+            <span class="exam-week">${esc(wkLabel)}${esc(getExamWeekday(ex.date))}</span>
+          </div>
+          <div class="row-main">
+            <div class="row-title">
+              ${course ? `<span class="dot" style="background:${esc(course.color)}"></span>` : ''}
+              <span class="row-title-text">${esc(ex.title || (course ? course.name : '未命名考试'))}</span>
+            </div>
+            <div class="row-meta tabular">${metaParts.join('<span class="meta-sep">·</span>')}</div>
+          </div>
+          <span class="exam-countdown tabular ${cd.cls}">${esc(cd.text)}</span>
+          <span class="row-chevron">${ICO.chevronRight}</span>
+        </div>
+      `;
+    };
+
+    return `
+      <div class="content">
+        <div class="section-head">
+          <span class="section-title">即将考试</span>
+          <span class="section-count tabular">${upcoming.length}</span>
+          <button class="link-btn" id="btnAddExam">添加考试</button>
+        </div>
+        <div class="group">
+          ${upcoming.length ? upcoming.map(renderRow).join('') : '<div class="empty">暂无待考科目</div>'}
+        </div>
+        ${past.length ? `
+          <div class="section-head">
+            <span class="section-title">已结束</span>
+            <span class="section-count tabular">${past.length}</span>
+          </div>
+          <div class="group">${past.map(renderRow).join('')}</div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // View: weekly timetable
+  // =========================================================================
+  function renderScheduleView() {
+    const curWeek = getCurrentWeek();
+    const dates = getWeekDates(ui.viewWeek);
+    const showWeekends = state.settings.showWeekends !== false;
+    const days = showWeekends ? dates : dates.slice(0, 5);
+    const periodsAll = state.periods || DEFAULTS.PERIODS;
+    const maxP = state.settings.showEveningPeriods ? periodsAll.length : 10;
+    const periods = periodsAll.slice(0, maxP);
+    const rowH = 52;
+    const cols = `60px repeat(${days.length}, minmax(0, 1fr))`;
+    const isDark = state.settings.theme === 'dark';
+
+    const nowMin = nowMinutes();
+    let nowTop = null;
+    for (let i = 0; i < periods.length; i++) {
+      const s = timeToMin(periods[i].start);
+      const e = timeToMin(periods[i].end);
+      if (nowMin >= s && nowMin <= e) { nowTop = Math.round(i * rowH + ((nowMin - s) / Math.max(1, e - s)) * rowH); break; }
+      if (i < periods.length - 1 && nowMin > e && nowMin < timeToMin(periods[i + 1].start)) { nowTop = (i + 1) * rowH; break; }
+    }
+
+    return `
+      <div class="content content-wide">
+        <div class="week-bar">
+          <div class="stepper">
+            <button class="step-btn" id="btnPrevWeek" title="上一周">${ICO.prev}</button>
+            <span class="step-label tabular">第 ${ui.viewWeek} 周</span>
+            <button class="step-btn" id="btnNextWeek" title="下一周">${ICO.next}</button>
+          </div>
+          ${ui.viewWeek !== curWeek ? '<button class="pill-btn pill-sm" id="btnGoThisWeek">回到本周</button>' : ''}
+          <div class="week-actions">
+            <button class="pill-btn pill-sm ${showWeekends ? 'on' : ''}" id="btnToggleWeekends">周末</button>
+            <button class="pill-btn pill-sm ${state.settings.showEveningPeriods ? 'on' : ''}" id="btnToggleEvening">晚课</button>
+            <button class="pill-btn pill-sm" id="btnAddCourseSchedule">${ICO.plus}<span>新建课程</span></button>
+          </div>
+        </div>
+
+        <div class="tt-card">
+          <div class="tt-head" style="grid-template-columns:${cols}">
+            <div class="tt-corner tabular">${days[0].month}月</div>
+            ${days.map(d => `
+              <div class="tt-day ${d.isToday ? 'today' : ''}">
+                <span class="tt-day-w">${DAY_NAMES[d.day]}</span>
+                <span class="tt-day-d tabular">${d.dayOfMonth}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="tt-body" style="grid-template-columns:${cols}">
+            <div class="tt-periods">
+              ${periods.map(p => `
+                <div class="tt-p-cell tabular">
+                  <span class="tt-p-num">${p.num}</span>
+                  <span class="tt-p-time">${p.start}</span>
+                </div>
+              `).join('')}
+            </div>
+            ${days.map(d => {
+              const items = getDayClasses(d.day, ui.viewWeek).filter(x => x.slot.start <= maxP);
+              const rows = periods.map(p => `<div class="tt-grid-row ${p.num === 5 ? 'lunch-after' : ''}"></div>`).join('');
+              const blocks = items.map(item => {
+                const s = Math.max(1, item.slot.start);
+                const e = Math.min(maxP, item.slot.end);
+                const top = (s - 1) * rowH + 3;
+                const h = (e - s + 1) * rowH - 6;
+                const st = getCourseStats(item.course.id);
+                const color = item.course.color;
+                const bg = hexToRgba(color, isDark ? 0.26 : 0.15);
+                const bgH = hexToRgba(color, isDark ? 0.34 : 0.22);
+                const ink = isDark ? mixColor(color, 255, 0.45) : mixColor(color, 0, 0.38);
+                return `
+                  <div class="tt-block" data-open-course="${esc(item.course.id)}"
+                    style="top:${top}px;height:${h}px;--c:${esc(color)};--c-bg:${bg};--c-bg-h:${bgH};--c-ink:${ink}"
+                    title="${esc(item.course.name)}  ${item.startTime}–${item.endTime}  ${esc(item.slot.location || '')}">
+                    <div class="tt-block-top">
+                      <span class="tt-block-name">${esc(item.course.name)}</span>
+                      ${st.pending ? `<span class="tt-block-count tabular">${st.pending}</span>` : ''}
+                    </div>
+                    <div class="tt-block-loc">${esc(item.slot.location || '地点待定')}</div>
+                  </div>
+                `;
+              }).join('');
+              return `
+                <div class="tt-col">
+                  ${rows}
+                  ${d.isToday && nowTop !== null && ui.viewWeek === curWeek ? `<div class="tt-now" style="top:${nowTop}px"></div>` : ''}
+                  ${blocks}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // View: compact window
+  // =========================================================================
+  function renderCompactView() {
+    if (ui.compactTab === 'exams') return renderExamsView();
+    const preview = getClassDayPreview();
+
+    if (ui.compactTab === 'schedule' || ui.compactTab === 'classes') {
+      if (!preview) return '<div class="content"><div class="group"><div class="empty">本周没有课程</div></div></div>';
+      return `
+        <div class="content">
+          <div class="section-head">
+            <span class="section-title">${esc(preview.label)}</span>
+            <span class="section-count tabular">${preview.list.length} 节课</span>
+          </div>
+          <div class="group">
+            ${preview.list.map(item => {
+              const st = getCourseStats(item.course.id);
+              return `
+                <div class="row class-row" data-open-course="${esc(item.course.id)}">
+                  <span class="cr-time tabular">${item.startTime}<span>${item.endTime}</span></span>
+                  <div class="row-main">
+                    <div class="row-title"><span class="row-title-text">${esc(item.course.name)}</span></div>
+                    <div class="row-meta"><span class="meta-course"><span class="dot" style="background:${esc(item.course.color)}"></span>${esc(item.slot.location || '地点待定')}</span></div>
+                  </div>
+                  ${st.pending ? `<span class="row-due tabular">${st.pending} 项</span>` : ''}
+                  <span class="row-chevron">${ICO.chevronRight}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    const list = filterTasks(state.tasks, 'pending');
+    return `
+      <div class="content">
+        <div class="section-head">
+          <span class="section-title">待办</span>
+          <span class="section-count tabular">${list.length}</span>
+        </div>
+        <div class="group">
+          ${list.length ? list.map(t => renderTaskRow(t, false)).join('') : `<div class="empty">${ui.searchQuery ? '没有找到相关任务' : '没有待办任务'}</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // Drawer: task detail & course
+  // =========================================================================
+  function openTaskDrawer(taskId) {
+    const src = state.tasks.find(t => t.id === taskId);
+    if (!src) return;
+    ui.drawerMode = 'task';
+    ui.drawerPayload = JSON.parse(JSON.stringify(src));
+    renderTaskDrawer();
+    showDrawer();
+  }
+
+  function renderTaskDrawer() {
+    const t = ui.drawerPayload;
+    const subs = (t.subtasks || []).map((st, idx) => `
+      <div class="subtask-row">
+        <button type="button" class="check ${st.done ? 'checked' : ''}" data-toggle-sub="${idx}">${ICO.check}</button>
+        <span class="subtask-txt ${st.done ? 'done' : ''}">${esc(st.text)}</span>
+        <button type="button" class="ico-btn-sm" data-del-sub="${idx}" title="删除这一步">${ICO.x}</button>
+      </div>
+    `).join('');
+
+    document.getElementById('drawerHeaderContent').innerHTML = `<div class="drawer-title">任务详情</div>`;
+    document.getElementById('drawerBody').innerHTML = `
+      <div class="field">
+        <label class="field-label">标题</label>
+        <input class="input input-lg" id="fTaskTitle" type="text" value="${esc(t.title)}" />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">课程</label>
+          <select class="select" id="fTaskCourse">
+            ${state.courses.map(c => `<option value="${esc(c.id)}" ${c.id === t.courseId ? 'selected' : ''}>${esc(courseShort(c))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">截止日期</label>
+          <input class="input tabular" id="fTaskDue" type="date" value="${esc(t.dueDate || '')}" />
+        </div>
+      </div>
+      <div class="setting-row">
+        <div class="setting-name">已完成</div>
+        <button type="button" class="switch ${t.status === 'done' ? 'on' : ''}" id="swTaskDone"></button>
+      </div>
+      <div class="setting-row" style="margin-bottom:12px">
+        <div class="setting-name">重要</div>
+        <button type="button" class="switch ${t.priority === 'high' ? 'on' : ''}" id="swTaskImportant"></button>
+      </div>
+      <div class="field">
+        <label class="field-label">步骤</label>
+        <div class="subtask-list">${subs}</div>
+        <input class="input" id="fNewSub" type="text" placeholder="添加一步，按回车确认" />
+      </div>
+      <div class="field">
+        <label class="field-label">备注</label>
+        <textarea class="textarea" id="fTaskNote" placeholder="提交方式、页码等">${esc(t.note || '')}</textarea>
+      </div>
+    `;
+
+    const foot = document.getElementById('drawerFooter');
+    foot.classList.remove('hidden');
+    foot.innerHTML = `
+      <button class="btn-danger" id="btnDelTask" style="margin-right:auto">删除</button>
+      <button class="btn-secondary" id="btnDupNextWeek">复制到下周</button>
+      <button class="btn-primary" id="btnSaveTask">保存</button>
+    `;
+  }
+
+  function syncTaskDraft() {
+    if (ui.drawerMode !== 'task' || !ui.drawerPayload) return;
+    const t = ui.drawerPayload;
+    const g = id => document.getElementById(id);
+    if (g('fTaskTitle')) t.title = g('fTaskTitle').value;
+    if (g('fTaskCourse')) t.courseId = g('fTaskCourse').value;
+    if (g('fTaskDue')) t.dueDate = g('fTaskDue').value;
+    if (g('swTaskDone')) t.status = g('swTaskDone').classList.contains('on') ? 'done' : 'todo';
+    if (g('swTaskImportant')) t.priority = g('swTaskImportant').classList.contains('on') ? 'high' : 'medium';
+    if (g('fTaskNote')) t.note = g('fTaskNote').value;
+  }
+
+  function openExamDrawer(examId, tab) {
+    const ex = (state.exams || []).find(e => e.id === examId);
+    if (!ex) return;
+    if (!Array.isArray(ex.plan)) ex.plan = [];
+    if (typeof ex.notepad !== 'string') ex.notepad = '';
+    ui.drawerMode = 'exam';
+    ui.drawerPayload = examId;
+    if (tab) ui.examDrawerTab = tab;
+    renderExamDrawer();
+    showDrawer();
+    syncSegmentedThumb(document.getElementById('examDrawerSeg'), 'exam');
+  }
+
+  function renderExamDrawer() {
+    const ex = (state.exams || []).find(e => e.id === ui.drawerPayload);
+    if (!ex) { closeDrawer(); return; }
+    const course = getCourse(ex.courseId);
+    const cd = getExamCountdown(ex);
+    const tab = ui.examDrawerTab || 'review';
+    const accent = course ? course.color : 'var(--accent)';
+
+    document.getElementById('drawerHeaderContent').innerHTML = `
+      <div class="drawer-title" style="display:flex;align-items:center;gap:8px">
+        ${course ? `<span class="dot" style="background:${esc(course.color)}"></span>` : ''}
+        <span>${esc(ex.title || (course ? course.name : '考试'))}</span>
+      </div>
+      <div class="drawer-sub tabular">${esc(formatExamDateShort(ex.date))} · ${esc(ex.location || '考场待定')} · ${esc(ex.time || '')}${cd.text ? ` · ${esc(cd.text)}` : ''}</div>
+    `;
+
+    const segHtml = `
+      <div class="drawer-seg-wrap" style="padding:0 0 14px">
+        <div class="segmented" id="examDrawerSeg">
+          <span class="seg-thumb"></span>
+          <button type="button" class="seg-btn ${tab === 'review' ? 'active' : ''}" data-exam-tab="review">复习与笔记</button>
+          <button type="button" class="seg-btn ${tab === 'info' ? 'active' : ''}" data-exam-tab="info">考试信息</button>
+        </div>
+      </div>
+    `;
+
+    const body = document.getElementById('drawerBody');
+    const foot = document.getElementById('drawerFooter');
+    foot.classList.remove('hidden');
+
+    if (tab === 'review') {
+      const plan = ex.plan || [];
+      const doneCount = plan.filter(p => p.done).length;
+      const pct = plan.length ? Math.round((doneCount / plan.length) * 100) : 0;
+
+      const planRows = plan.map((item, idx) => `
+        <div class="subtask-row">
+          <button type="button" class="check ${item.done ? 'checked' : ''}" data-toggle-plan="${idx}">${ICO.check}</button>
+          <span class="subtask-txt ${item.done ? 'done' : ''}">${esc(item.text)}</span>
+          <button type="button" class="ico-btn-sm" data-del-plan="${idx}" title="删除">${ICO.x}</button>
+        </div>
+      `).join('');
+
+      body.innerHTML = `
+        ${segHtml}
+        <div class="field">
+          <label class="field-label">复习计划</label>
+          ${plan.length ? `
+            <div class="plan-prog">
+              <span class="mini-bar"><span style="width:${pct}%;background:${esc(accent)}"></span></span>
+              <span class="plan-prog-txt tabular">${doneCount}/${plan.length}</span>
+            </div>
+          ` : ''}
+          <div class="subtask-list">${planRows}</div>
+          <input class="input" id="fNewExamPlan" type="text" placeholder="添加复习计划，按回车添加" autocomplete="off" />
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label class="field-label">记事本</label>
+          <textarea class="exam-notepad" id="fExamNotepad" placeholder="记录重点章节、易错题、公式要点或考试要求…">${esc(ex.notepad || '')}</textarea>
+        </div>
+      `;
+
+      foot.innerHTML = `
+        ${ex.courseId ? `<button class="btn-secondary" data-goto-course-from-exam="${esc(ex.courseId)}" style="margin-right:auto">查看课程任务</button>` : ''}
+        <button class="btn-primary" id="btnDoneExamDrawer">完成</button>
+      `;
+    } else {
+      body.innerHTML = `
+        ${segHtml}
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label">关联课程</label>
+            <select class="select" id="fExamCourse">
+              ${state.courses.map(c => `<option value="${esc(c.id)}" ${c.id === ex.courseId ? 'selected' : ''}>${esc(courseShort(c))}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label class="field-label">考试类型</label>
+            <input class="input" id="fExamType" type="text" value="${esc(ex.examType || '期末考试')}" placeholder="期末考试 / 期中考试" />
+          </div>
+        </div>
+        <div class="field">
+          <label class="field-label">科目名称</label>
+          <input class="input" id="fExamTitle" type="text" value="${esc(ex.title || '')}" placeholder="留空则使用所选课程名" />
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label">考试日期</label>
+            <input class="input tabular" id="fExamDate" type="date" value="${esc(ex.date || '')}" />
+          </div>
+          <div class="field">
+            <label class="field-label">周次</label>
+            <input class="input tabular" id="fExamWeek" type="number" min="1" max="25" value="${ex.week || 18}" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="field">
+            <label class="field-label">考试时间</label>
+            <input class="input tabular" id="fExamTime" type="text" value="${esc(ex.time || '')}" placeholder="15:40 - 17:40" />
+          </div>
+          <div class="field">
+            <label class="field-label">考场教室</label>
+            <input class="input" id="fExamLoc" type="text" value="${esc(ex.location || '')}" placeholder="例如：J3-312" />
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label class="field-label">备注</label>
+          <input class="input" id="fExamNote" type="text" value="${esc(ex.note || '')}" placeholder="开卷/闭卷、携带计算器等" />
+        </div>
+      `;
+
+      foot.innerHTML = `
+        <button class="btn-danger" id="btnDelExamDrawer" style="margin-right:auto">删除</button>
+        <button class="btn-primary" id="btnSaveExamDrawer">保存</button>
+      `;
+    }
+
+    syncSegmentedThumb(document.getElementById('examDrawerSeg'), 'exam');
+  }
+
+  function addExamPlanItem() {
+    if (ui.drawerMode !== 'exam') return;
+    const ex = (state.exams || []).find(e => e.id === ui.drawerPayload);
+    const inp = document.getElementById('fNewExamPlan');
+    const txt = (inp && inp.value || '').trim();
+    if (!ex || !txt) return;
+    ex.plan = ex.plan || [];
+    ex.plan.push({ id: uid('p'), text: txt, done: false });
+    saveState();
+    renderAll(false);
+    renderExamDrawer();
+    const next = document.getElementById('fNewExamPlan');
+    if (next) next.focus();
+  }
+
+  function saveExamFromDrawer() {
+    if (ui.drawerMode !== 'exam') return;
+    const ex = (state.exams || []).find(e => e.id === ui.drawerPayload);
+    if (!ex) return;
+    const cid = document.getElementById('fExamCourse').value;
+    const course = getCourse(cid);
+    const titleInput = (document.getElementById('fExamTitle').value || '').trim();
+    ex.courseId = cid;
+    ex.title = titleInput || (course ? course.name : '未命名考试');
+    ex.examType = (document.getElementById('fExamType').value || '').trim() || '期末考试';
+    ex.date = document.getElementById('fExamDate').value || ex.date;
+    ex.week = Number(document.getElementById('fExamWeek').value) || 18;
+    ex.time = (document.getElementById('fExamTime').value || '').trim();
+    ex.location = (document.getElementById('fExamLoc').value || '').trim();
+    ex.note = (document.getElementById('fExamNote').value || '').trim();
+    saveState();
+    renderAll(false);
+    renderExamDrawer();
+    toast('考试信息已保存');
+  }
+
+  function openCourseDrawer(courseId) {
+    const c = getCourse(courseId);
+    if (!c) return;
+    ui.drawerMode = 'course';
+    ui.drawerPayload = courseId;
+
+    const st = getCourseStats(courseId);
+    const tasks = sortTasks(state.tasks.filter(t => t.courseId === courseId));
+    const slotText = (c.slots || []).map(s => `${DAY_NAMES[s.day]} ${s.start}-${s.end}节 ${s.location || ''}`.trim()).join('　');
+
+    document.getElementById('drawerHeaderContent').innerHTML = `
+      <div class="drawer-title">${esc(c.name)}</div>
+      <div class="drawer-sub tabular">${esc(slotText || '未设置上课时间')}</div>
+    `;
+
+    document.getElementById('drawerBody').innerHTML = `
+      <form id="drawerQuickAdd" class="field" style="margin-top:6px">
+        <input class="input" id="drawerQuickTitle" type="text" placeholder="新建这门课的任务，按回车添加" autocomplete="off" />
+      </form>
+      <div class="section-head" style="margin:6px 0 2px">
+        <span class="section-title">任务</span>
+        <span class="section-count tabular">${st.done}/${st.total}</span>
+      </div>
+      <div class="plain-list">
+        ${tasks.length ? tasks.map(t => renderTaskRow(t, true)).join('') : '<div class="empty" style="padding:32px 0">还没有任务</div>'}
+      </div>
+    `;
+
+    const foot = document.getElementById('drawerFooter');
+    foot.classList.remove('hidden');
+    foot.innerHTML = `
+      <button class="btn-secondary" data-edit-course="${esc(c.id)}">编辑课程</button>
+      <button class="btn-primary" data-goto-course="${esc(c.id)}">查看全部</button>
+    `;
+    showDrawer();
+  }
+
+  function showDrawer() {
+    drawerAnimToken++;
+    const bd = document.getElementById('drawerBackdrop');
+    const dr = document.getElementById('drawer');
+    bd.classList.remove('hidden');
+    dr.classList.remove('hidden');
+    dr.setAttribute('aria-hidden', 'false');
+    void dr.offsetWidth;
+    bd.classList.add('open');
+    dr.classList.add('open');
+  }
+
+  function closeDrawer() {
+    const token = ++drawerAnimToken;
+    ui.drawerMode = null;
+    ui.drawerPayload = null;
+    const bd = document.getElementById('drawerBackdrop');
+    const dr = document.getElementById('drawer');
+    bd.classList.remove('open');
+    dr.classList.remove('open');
+    dr.setAttribute('aria-hidden', 'true');
+    setTimeout(() => {
+      if (token !== drawerAnimToken) return;
+      bd.classList.add('hidden');
+      dr.classList.add('hidden');
+    }, 260);
+  }
+
+  // =========================================================================
+  // Modals: new task, course editor, settings
+  // =========================================================================
+  function showModal() {
+    modalAnimToken++;
+    const bd = document.getElementById('modalBackdrop');
+    const md = document.getElementById('modalDialog');
+    bd.classList.remove('hidden');
+    md.classList.remove('hidden');
+    void md.offsetWidth;
+    bd.classList.add('open');
+    md.classList.add('open');
+  }
+
+  function closeModal() {
+    const token = ++modalAnimToken;
+    courseDraft = null;
+    newTaskDraft = null;
+    examDraft = null;
+    const bd = document.getElementById('modalBackdrop');
+    const md = document.getElementById('modalDialog');
+    bd.classList.remove('open');
+    md.classList.remove('open');
+    setTimeout(() => {
+      if (token !== modalAnimToken) return;
+      bd.classList.add('hidden');
+      md.classList.add('hidden');
+    }, 240);
+  }
+
+  function openNewTaskModal(presetCourseId) {
+    if (!state.courses.length) { openCourseModal(null); return; }
+    const courseId = presetCourseId || ui.selectedCourseId || state.courses[0].id;
+    newTaskDraft = { courseId };
+    document.getElementById('modalTitle').textContent = '新建任务';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="field">
+        <input class="input input-lg" id="fNewTitle" type="text" placeholder="任务标题" autocomplete="off" />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">课程</label>
+          <select class="select" id="fNewCourse">
+            ${state.courses.map(c => `<option value="${esc(c.id)}" ${c.id === courseId ? 'selected' : ''}>${esc(courseShort(c))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">截止日期</label>
+          <input class="input tabular" id="fNewDue" type="date" value="${todayIso()}" />
+        </div>
+      </div>
+      <div class="setting-row" style="margin-bottom:12px">
+        <div class="setting-name">重要</div>
+        <button type="button" class="switch" id="swNewImportant"></button>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label class="field-label">备注</label>
+        <textarea class="textarea" id="fNewNote" placeholder="可不填"></textarea>
+      </div>
+    `;
+    document.getElementById('modalFooter').innerHTML = `
+      <button class="btn-secondary" id="btnCancelModal">取消</button>
+      <button class="btn-accent" id="btnCreateTask">添加</button>
+    `;
+    showModal();
+    setTimeout(() => { const el = document.getElementById('fNewTitle'); if (el) el.focus(); }, 30);
+  }
+
+  function createTaskFromModal() {
+    const title = (document.getElementById('fNewTitle').value || '').trim();
+    if (!title) { document.getElementById('fNewTitle').focus(); return; }
+    state.tasks.unshift({
+      id: uid('t'),
+      courseId: document.getElementById('fNewCourse').value,
+      title,
+      priority: document.getElementById('swNewImportant').classList.contains('on') ? 'high' : 'medium',
+      status: 'todo',
+      dueDate: document.getElementById('fNewDue').value || todayIso(),
+      note: (document.getElementById('fNewNote').value || '').trim(),
+      subtasks: [],
+      createdAt: new Date().toISOString(),
+      completedAt: null
+    });
+    if (ui.taskTab === 'done') ui.taskTab = 'pending';
+    saveState();
+    closeModal();
+    renderAll();
+  }
+
+  function openExamModal(examId) {
+    const isNew = !examId;
+    examDraft = isNew ? {
+      id: null,
+      courseId: state.courses[0] ? state.courses[0].id : '',
+      title: '',
+      date: '2027-01-04',
+      time: '15:40 - 17:40',
+      location: '',
+      week: 18,
+      courseType: '必修',
+      examType: '期末考试',
+      note: ''
+    } : JSON.parse(JSON.stringify((state.exams || []).find(e => e.id === examId)));
+    if (!examDraft) return;
+    document.getElementById('modalTitle').textContent = isNew ? '添加考试' : '编辑考试';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">关联课程</label>
+          <select class="select" id="fExamCourse">
+            ${state.courses.map(c => `<option value="${esc(c.id)}" ${c.id === examDraft.courseId ? 'selected' : ''}>${esc(courseShort(c))}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label">考试类型</label>
+          <input class="input" id="fExamType" type="text" value="${esc(examDraft.examType || '期末考试')}" placeholder="期末考试 / 期中考试" />
+        </div>
+      </div>
+      <div class="field">
+        <label class="field-label">科目名称</label>
+        <input class="input" id="fExamTitle" type="text" value="${esc(examDraft.title)}" placeholder="留空则使用所选课程名" />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">考试日期</label>
+          <input class="input tabular" id="fExamDate" type="date" value="${esc(examDraft.date || '')}" />
+        </div>
+        <div class="field">
+          <label class="field-label">周次</label>
+          <input class="input tabular" id="fExamWeek" type="number" min="1" max="25" value="${examDraft.week || 18}" />
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">考试时间</label>
+          <input class="input tabular" id="fExamTime" type="text" value="${esc(examDraft.time || '')}" placeholder="15:40 - 17:40" />
+        </div>
+        <div class="field">
+          <label class="field-label">考场教室</label>
+          <input class="input" id="fExamLoc" type="text" value="${esc(examDraft.location || '')}" placeholder="例如：J3-312" />
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label class="field-label">备注</label>
+        <input class="input" id="fExamNote" type="text" value="${esc(examDraft.note || '')}" placeholder="开卷/闭卷、携带计算器等" />
+      </div>
+    `;
+    document.getElementById('modalFooter').innerHTML = `
+      ${!isNew ? '<button class="btn-danger" id="btnDelExam" style="margin-right:auto">删除</button>' : ''}
+      ${!isNew && examDraft.courseId ? `<button class="btn-secondary" data-goto-course-from-exam="${esc(examDraft.courseId)}">查看复习任务</button>` : ''}
+      <button class="btn-secondary" id="btnCancelModal">取消</button>
+      <button class="btn-primary" id="btnSaveExam">保存</button>
+    `;
+    showModal();
+  }
+
+  function saveExamFromModal() {
+    if (!examDraft) return;
+    const cid = document.getElementById('fExamCourse').value;
+    const course = getCourse(cid);
+    const titleInput = (document.getElementById('fExamTitle').value || '').trim();
+    examDraft.courseId = cid;
+    examDraft.title = titleInput || (course ? course.name : '未命名考试');
+    examDraft.examType = (document.getElementById('fExamType').value || '').trim() || '期末考试';
+    examDraft.date = document.getElementById('fExamDate').value || '2027-01-04';
+    examDraft.week = Number(document.getElementById('fExamWeek').value) || 18;
+    examDraft.time = (document.getElementById('fExamTime').value || '').trim();
+    examDraft.location = (document.getElementById('fExamLoc').value || '').trim();
+    examDraft.note = (document.getElementById('fExamNote').value || '').trim();
+
+    state.exams = state.exams || [];
+    if (examDraft.id) {
+      const idx = state.exams.findIndex(e => e.id === examDraft.id);
+      if (idx >= 0) state.exams[idx] = examDraft;
+    } else {
+      examDraft.id = uid('e');
+      state.exams.push(examDraft);
+    }
+    saveState();
+    closeModal();
+    renderAll(false);
+    toast('考试安排已保存');
+  }
+
+  function openCourseModal(courseId) {
+    const isNew = !courseId;
+    courseDraft = isNew ? {
+      id: null,
+      name: '',
+      shortName: '',
+      color: DEFAULTS.COURSE_COLORS[state.courses.length % DEFAULTS.COURSE_COLORS.length],
+      note: '',
+      slots: [{ id: uid('s'), day: 1, start: 1, end: 2, location: '', weeks: '1-16' }]
+    } : JSON.parse(JSON.stringify(getCourse(courseId)));
+    if (!courseDraft) return;
+    document.getElementById('modalTitle').textContent = isNew ? '新建课程' : '编辑课程';
+    renderCourseModal(isNew);
+    showModal();
+  }
+
+  function renderCourseModal(isNew) {
+    const c = courseDraft;
+    const periods = state.periods || DEFAULTS.PERIODS;
+    const rows = (c.slots || []).map((s, idx) => `
+      <div class="slot-row">
+        <select class="select s-day">
+          ${[1, 2, 3, 4, 5, 6, 7].map(d => `<option value="${d}" ${Number(s.day) === d ? 'selected' : ''}>${DAY_NAMES[d]}</option>`).join('')}
+        </select>
+        <select class="select s-start">
+          ${periods.map(p => `<option value="${p.num}" ${Number(s.start) === p.num ? 'selected' : ''}>第${p.num}节起</option>`).join('')}
+        </select>
+        <select class="select s-end">
+          ${periods.map(p => `<option value="${p.num}" ${Number(s.end) === p.num ? 'selected' : ''}>到第${p.num}节</option>`).join('')}
+        </select>
+        <input class="input s-loc" type="text" value="${esc(s.location || '')}" placeholder="教室" />
+        <button type="button" class="ico-btn-sm" data-del-slot="${idx}" title="删除这个时间">${ICO.x}</button>
+      </div>
+    `).join('');
+
+    document.getElementById('modalBody').innerHTML = `
+      <div class="field">
+        <label class="field-label">课程名称</label>
+        <input class="input" id="fCourseName" type="text" value="${esc(c.name)}" placeholder="例如：线性代数" />
+      </div>
+      <div class="field">
+        <label class="field-label">简称</label>
+        <input class="input" id="fCourseShort" type="text" value="${esc(c.shortName || '')}" placeholder="显示在侧栏，可不填" />
+      </div>
+      <div class="field">
+        <label class="field-label">颜色</label>
+        <div class="swatches">
+          ${DEFAULTS.COURSE_COLORS.map(col => `<button type="button" class="swatch ${c.color === col ? 'active' : ''}" data-pick-color="${col}" style="background:${col}"></button>`).join('')}
+        </div>
+      </div>
+      <div class="field">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+          <label class="field-label" style="margin:0 0 0 2px">上课时间</label>
+          <button type="button" class="link-btn" id="btnAddSlot">添加时间</button>
+        </div>
+        <div id="slotRows">${rows}</div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label class="field-label">备注</label>
+        <input class="input" id="fCourseNote" type="text" value="${esc(c.note || '')}" placeholder="老师、考核方式等" />
+      </div>
+    `;
+    document.getElementById('modalFooter').innerHTML = `
+      ${!isNew ? '<button class="btn-danger" id="btnDelCourse" style="margin-right:auto">删除课程</button>' : ''}
+      <button class="btn-secondary" id="btnCancelModal">取消</button>
+      <button class="btn-primary" id="btnSaveCourse">保存</button>
+    `;
+  }
+
+  function syncCourseDraft() {
+    if (!courseDraft) return;
+    const g = id => document.getElementById(id);
+    if (g('fCourseName')) courseDraft.name = g('fCourseName').value.trim();
+    if (g('fCourseShort')) courseDraft.shortName = g('fCourseShort').value.trim();
+    if (g('fCourseNote')) courseDraft.note = g('fCourseNote').value.trim();
+    const rows = document.querySelectorAll('#slotRows .slot-row');
+    courseDraft.slots = Array.from(rows).map((r, i) => {
+      const start = Number(r.querySelector('.s-start').value);
+      const end = Math.max(start, Number(r.querySelector('.s-end').value));
+      const prev = (courseDraft.slots && courseDraft.slots[i]) || {};
+      return { id: prev.id || uid('s'), day: Number(r.querySelector('.s-day').value), start, end, location: r.querySelector('.s-loc').value.trim(), weeks: prev.weeks || '1-16' };
+    });
+  }
+
+  function openSettingsModal() {
+    const hasSamples = state.tasks.some(t => t.isSample);
+    document.getElementById('modalTitle').textContent = '设置';
+    document.getElementById('modalBody').innerHTML = `
+      <div class="grid-2">
+        <div class="field">
+          <label class="field-label">学期名称</label>
+          <input class="input" id="fSemName" type="text" value="${esc(state.semester.name)}" />
+        </div>
+        <div class="field">
+          <label class="field-label">第 1 周周一</label>
+          <input class="input tabular" id="fSemStart" type="date" value="${esc(state.semester.startDate)}" />
+        </div>
+      </div>
+      ${isLocalServer ? `
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">关闭窗口时保留在托盘</div>
+            <div class="setting-desc">关掉窗口后程序继续在右下角运行</div>
+          </div>
+          <button type="button" class="switch ${hostInfo.stayInTray ? 'on' : ''}" id="swStayTray"></button>
+        </div>
+      ` : ''}
+      ${hostInfo.desktopHost ? `
+        <div class="setting-row">
+          <div class="setting-name">收起到托盘</div>
+          <div class="setting-actions"><button type="button" class="btn-secondary btn-sm" id="btnTrayNow">收起</button></div>
+        </div>
+      ` : ''}
+      ${isLocalServer ? `
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">备份</div>
+            <div class="setting-desc">程序每天会自动备份一次</div>
+          </div>
+          <div class="setting-actions">
+            <button type="button" class="btn-secondary btn-sm" id="btnBackupNow">立即备份</button>
+            <button type="button" class="btn-secondary btn-sm" id="btnOpenDataDir">打开文件夹</button>
+          </div>
+        </div>
+      ` : ''}
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">导入与导出</div>
+          <div class="setting-desc">换电脑时用来迁移课表和任务</div>
+        </div>
+        <div class="setting-actions">
+          <button type="button" class="btn-secondary btn-sm" id="btnExportJson">导出</button>
+          <button type="button" class="btn-secondary btn-sm" id="btnImportJson">导入</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <div>
+          <div class="setting-name">清理</div>
+          <div class="setting-desc">删除示例任务，或恢复初始课表</div>
+        </div>
+        <div class="setting-actions">
+          ${hasSamples ? '<button type="button" class="btn-secondary btn-sm" id="btnClearSamplesModal">清空示例</button>' : ''}
+          <button type="button" class="btn-danger btn-sm" id="btnResetDefaults">重置</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('modalFooter').innerHTML = `
+      <button class="btn-secondary" id="btnCancelModal">取消</button>
+      <button class="btn-primary" id="btnSaveSettings">保存</button>
+    `;
+    showModal();
+  }
+
+  // =========================================================================
+  // Actions
+  // =========================================================================
+  function clearSamples() {
+    const before = state.tasks.length;
+    state.tasks = state.tasks.filter(t => !t.isSample);
+    saveState();
+    closeModal();
+    renderAll();
+    toast(`已清空 ${before - state.tasks.length} 条示例任务`);
+  }
+
+  async function toggleCompact() {
+    ui.isCompact = !ui.isCompact;
+    hostInfo.mode = ui.isCompact ? 'compact' : 'full';
+    if (hostInfo.desktopHost) await apiPost('/api/window/mode', { mode: hostInfo.mode });
+    renderAll();
+  }
+
+  function toggleTaskDone(id, triggerBtn) {
+    const task = state.tasks.find(x => x.id === id);
+    if (!task) return;
+    const prevStatus = task.status;
+    const prevCompletedAt = task.completedAt;
+    const nextDone = prevStatus !== 'done';
+
+    const commit = () => {
+      task.status = nextDone ? 'done' : 'todo';
+      task.completedAt = nextDone ? new Date().toISOString() : null;
+      saveState();
+      renderAll(false);
+      if (ui.drawerMode === 'course' && ui.drawerPayload) openCourseDrawer(ui.drawerPayload);
+      if (nextDone) {
+        toast('已完成', '撤销', () => {
+          task.status = prevStatus;
+          task.completedAt = prevCompletedAt;
+          saveState();
+          renderAll(false);
+          if (ui.drawerMode === 'course' && ui.drawerPayload) openCourseDrawer(ui.drawerPayload);
+        });
+      }
+    };
+
+    // Animate checkmark pop & gentle row exit when completing inside a pending list
+    const rowEl = triggerBtn && triggerBtn.closest('.task-row');
+    const inMainList = rowEl && !rowEl.closest('.drawer');
+    if (nextDone && inMainList && ui.taskTab !== 'done') {
+      if (rowEl.classList.contains('completing')) return;
+      triggerBtn.classList.add('checked', 'pop');
+      rowEl.classList.add('completing');
+      const t1 = setTimeout(() => {
+        if (rowEl.isConnected) rowEl.classList.add('collapsing');
+      }, 170);
+      const t2 = setTimeout(() => {
+        pendingCompleteTimers.delete(t1);
+        pendingCompleteTimers.delete(t2);
+        commit();
+      }, 360);
+      pendingCompleteTimers.add(t1);
+      pendingCompleteTimers.add(t2);
+      return;
+    }
+
+    commit();
+  }
+
+  function addSubtask() {
+    const inp = document.getElementById('fNewSub');
+    const txt = (inp && inp.value || '').trim();
+    if (!txt) return;
+    syncTaskDraft();
+    ui.drawerPayload.subtasks = ui.drawerPayload.subtasks || [];
+    ui.drawerPayload.subtasks.push({ id: uid('st'), text: txt, done: false });
+    renderTaskDrawer();
+    const next = document.getElementById('fNewSub');
+    if (next) next.focus();
+  }
+
+  function saveTaskDrawer() {
+    syncTaskDraft();
+    const draft = ui.drawerPayload;
+    if (!draft.title || !draft.title.trim()) { toast('请输入标题'); return; }
+    draft.title = draft.title.trim();
+    draft.isSample = false;
+    const i = state.tasks.findIndex(x => x.id === draft.id);
+    if (i >= 0) {
+      const wasDone = state.tasks[i].status === 'done';
+      draft.completedAt = draft.status === 'done' ? (wasDone ? state.tasks[i].completedAt : new Date().toISOString()) : null;
+      state.tasks[i] = draft;
+    }
+    saveState();
+    closeDrawer();
+    renderAll();
+  }
+
+  // =========================================================================
+  // Events
+  // =========================================================================
+  function bindEvents() {
+    document.querySelector('[data-nav="tasks"]').addEventListener('click', () => {
+      ui.view = 'tasks';
+      ui.selectedCourseId = null;
+      ui.mobileSideOpen = false;
+      renderAll(true);
+    });
+    document.querySelector('[data-nav="schedule"]').addEventListener('click', () => {
+      ui.view = 'schedule';
+      ui.selectedCourseId = null;
+      ui.mobileSideOpen = false;
+      renderAll(true);
+    });
+    const navExams = document.querySelector('[data-nav="exams"]');
+    if (navExams) {
+      navExams.addEventListener('click', () => {
+        ui.view = 'exams';
+        ui.selectedCourseId = null;
+        ui.mobileSideOpen = false;
+        renderAll(true);
+      });
+    }
+
+    document.getElementById('btnAddCourse').addEventListener('click', () => { ui.mobileSideOpen = false; renderChrome(); openCourseModal(null); });
+    document.getElementById('btnOpenSettings').addEventListener('click', () => { ui.mobileSideOpen = false; renderChrome(); openSettingsModal(); });
+    document.getElementById('btnSemester').addEventListener('click', () => { ui.mobileSideOpen = false; renderChrome(); openSettingsModal(); });
+    const toggleThemeFn = () => {
+      applyTheme(state.settings.theme === 'dark' ? 'light' : 'dark');
+      saveState();
+      renderAll();
+    };
+    document.getElementById('btnToggleTheme').addEventListener('click', toggleThemeFn);
+    const mobileThemeBtn = document.getElementById('btnMobileTheme');
+    if (mobileThemeBtn) mobileThemeBtn.addEventListener('click', toggleThemeFn);
+    document.getElementById('btnToggleSidebar').addEventListener('click', () => {
+      if (window.innerWidth <= 760) ui.mobileSideOpen = !ui.mobileSideOpen;
+      else ui.sidebarHidden = !ui.sidebarHidden;
+      renderChrome();
+    });
+    const sideBd = document.getElementById('sideBackdrop');
+    if (sideBd) sideBd.addEventListener('click', () => { ui.mobileSideOpen = false; renderChrome(); });
+    document.getElementById('btnPinWindow').addEventListener('click', async () => {
+      hostInfo.pinned = !hostInfo.pinned;
+      if (hostInfo.desktopHost) await apiPost('/api/window/pin', { pinned: hostInfo.pinned });
+      renderChrome();
+      toast(hostInfo.pinned ? '窗口已置顶' : '已取消置顶');
+    });
+    document.getElementById('btnToggleCompact').addEventListener('click', toggleCompact);
+    document.getElementById('btnCycleOpacity').addEventListener('click', async () => {
+      const levels = [1.0, 0.92, 0.84];
+      const idx = levels.findIndex(v => Math.abs((hostInfo.opacity || 1) - v) < 0.03);
+      hostInfo.opacity = levels[(idx + 1) % levels.length];
+      if (hostInfo.desktopHost) await apiPost('/api/window/opacity', { opacity: hostInfo.opacity });
+      renderChrome();
+    });
+    document.querySelectorAll('#compactSwitcher .seg-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        const tab = b.dataset.compactTab;
+        ui.compactTab = tab;
+        if (!ui.isCompact) {
+          ui.view = tab;
+          ui.selectedCourseId = null;
+        }
+        renderAll(true);
+      });
+    });
+
+    const viewportEl = document.getElementById('viewport');
+    const topbarEl = document.querySelector('.topbar');
+    viewportEl.addEventListener('scroll', () => {
+      if (topbarEl) topbarEl.classList.toggle('scrolled', viewportEl.scrollTop > 6);
+    }, { passive: true });
+
+    const searchInput = document.getElementById('searchInput');
+    searchInput.addEventListener('input', () => {
+      ui.searchQuery = searchInput.value;
+      renderAll();
+    });
+    document.getElementById('btnClearSearch').addEventListener('click', (e) => {
+      e.preventDefault();
+      ui.searchQuery = '';
+      searchInput.value = '';
+      renderAll();
+    });
+
+    document.getElementById('btnNewTask').addEventListener('click', () => openNewTaskModal(null));
+
+    document.getElementById('btnCloseDrawer').addEventListener('click', closeDrawer);
+    document.getElementById('drawerBackdrop').addEventListener('click', closeDrawer);
+    document.getElementById('btnCloseModal').addEventListener('click', closeModal);
+    document.getElementById('modalBackdrop').addEventListener('click', closeModal);
+
+    document.getElementById('importFileInput').addEventListener('change', (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const parsed = JSON.parse(String(rd.result));
+          if (!parsed || !Array.isArray(parsed.courses) || !Array.isArray(parsed.tasks)) { toast('文件格式不对'); return; }
+          state = parsed;
+          normalizeState();
+          applyTheme(state.settings.theme);
+          saveState();
+          closeModal();
+          renderAll();
+          toast('已导入');
+        } catch { toast('无法读取这个文件'); }
+      };
+      rd.readAsText(f, 'utf-8');
+      e.target.value = '';
+    });
+
+    document.body.addEventListener('click', onBodyClick);
+    document.body.addEventListener('submit', onBodySubmit);
+    document.body.addEventListener('keydown', onKeydown);
+    document.body.addEventListener('input', (e) => {
+      if (e.target.id === 'fExamNotepad' && ui.drawerMode === 'exam') {
+        const ex = (state.exams || []).find(item => item.id === ui.drawerPayload);
+        if (ex) {
+          ex.notepad = e.target.value;
+          saveState();
+        }
+      }
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(renderAll, 120);
+    });
+
+    // Keep "next class" and time line current
+    setInterval(() => {
+      const idle = !ui.drawerMode && document.getElementById('modalDialog').classList.contains('hidden');
+      if (idle) renderAll();
+    }, 60000);
+  }
+
+  function onBodyClick(e) {
+    const t = e.target;
+
+    if (t.closest('[data-nav-all]')) {
+      ui.view = 'tasks';
+      ui.selectedCourseId = null;
+      ui.taskTab = 'pending';
+      ui.mobileSideOpen = false;
+      renderAll(true);
+      return;
+    }
+
+    const pickC = t.closest('[data-pick-course]');
+    if (pickC) {
+      ui.view = 'tasks';
+      ui.selectedCourseId = pickC.dataset.pickCourse;
+      ui.mobileSideOpen = false;
+      renderAll(true);
+      return;
+    }
+
+    const tog = t.closest('[data-toggle-task]');
+    if (tog) {
+      e.stopPropagation();
+      toggleTaskDone(tog.dataset.toggleTask, tog);
+      return;
+    }
+
+    const openT = t.closest('[data-open-task]');
+    if (openT) { openTaskDrawer(openT.dataset.openTask); return; }
+
+    const openEx = t.closest('[data-open-exam]');
+    if (openEx) { openExamDrawer(openEx.dataset.openExam, 'review'); return; }
+    const exTab = t.closest('[data-exam-tab]');
+    if (exTab && ui.drawerMode === 'exam') {
+      ui.examDrawerTab = exTab.dataset.examTab;
+      renderExamDrawer();
+      return;
+    }
+    const togPlan = t.closest('[data-toggle-plan]');
+    if (togPlan && ui.drawerMode === 'exam') {
+      const ex = (state.exams || []).find(e => e.id === ui.drawerPayload);
+      const idx = Number(togPlan.dataset.togglePlan);
+      if (ex && ex.plan && ex.plan[idx]) {
+        ex.plan[idx].done = !ex.plan[idx].done;
+        saveState();
+        renderAll(false);
+        renderExamDrawer();
+      }
+      return;
+    }
+    const delPlan = t.closest('[data-del-plan]');
+    if (delPlan && ui.drawerMode === 'exam') {
+      const ex = (state.exams || []).find(e => e.id === ui.drawerPayload);
+      const idx = Number(delPlan.dataset.delPlan);
+      if (ex && ex.plan) {
+        ex.plan.splice(idx, 1);
+        saveState();
+        renderAll(false);
+        renderExamDrawer();
+      }
+      return;
+    }
+    if (t.closest('#btnDoneExamDrawer')) { closeDrawer(); return; }
+    if (t.closest('#btnSaveExamDrawer')) { saveExamFromDrawer(); return; }
+    if (t.closest('#btnDelExamDrawer') && ui.drawerMode === 'exam') {
+      const idx = (state.exams || []).findIndex(e => e.id === ui.drawerPayload);
+      const removed = idx >= 0 ? state.exams[idx] : null;
+      state.exams = (state.exams || []).filter(e => e.id !== ui.drawerPayload);
+      saveState();
+      closeDrawer();
+      renderAll(false);
+      if (removed) {
+        toast('已删除考试', '撤销', () => {
+          state.exams.splice(Math.max(0, Math.min(idx, state.exams.length)), 0, removed);
+          saveState();
+          renderAll(false);
+        });
+      }
+      return;
+    }
+    if (t.closest('#btnAddExam')) { openExamModal(null); return; }
+    if (t.closest('#btnSaveExam')) { saveExamFromModal(); return; }
+    if (t.closest('#btnDelExam') && examDraft) {
+      state.exams = (state.exams || []).filter(e => e.id !== examDraft.id);
+      saveState();
+      closeModal();
+      renderAll(false);
+      toast('已删除');
+      return;
+    }
+    const gotoExamCourse = t.closest('[data-goto-course-from-exam]');
+    if (gotoExamCourse) {
+      ui.selectedCourseId = gotoExamCourse.dataset.gotoCourseFromExam;
+      ui.view = 'tasks';
+      closeModal();
+      closeDrawer();
+      renderAll(true);
+      return;
+    }
+
+    const openC = t.closest('[data-open-course]');
+    if (openC) { openCourseDrawer(openC.dataset.openCourse); return; }
+
+    const gotoC = t.closest('[data-goto-course]');
+    if (gotoC) {
+      ui.selectedCourseId = gotoC.dataset.gotoCourse;
+      ui.view = 'tasks';
+      if (ui.isCompact) toggleCompact();
+      closeDrawer();
+      renderAll();
+      return;
+    }
+
+    const editC = t.closest('[data-edit-course]');
+    if (editC) { openCourseModal(editC.dataset.editCourse); return; }
+
+    const tab = t.closest('[data-task-tab]');
+    if (tab) { ui.taskTab = tab.dataset.taskTab; renderAll(); return; }
+
+    if (t.closest('#btnClearSamplesInline') || t.closest('#btnClearSamplesModal')) { clearSamples(); return; }
+
+    // Schedule
+    if (t.closest('#btnPrevWeek')) { ui.viewWeek = Math.max(1, ui.viewWeek - 1); renderAll(); return; }
+    if (t.closest('#btnNextWeek')) { ui.viewWeek = Math.min(state.semester.totalWeeks || 20, ui.viewWeek + 1); renderAll(); return; }
+    if (t.closest('#btnGoThisWeek')) { ui.viewWeek = getCurrentWeek(); renderAll(); return; }
+    if (t.closest('#btnToggleWeekends')) { state.settings.showWeekends = !state.settings.showWeekends; saveState(); renderAll(); return; }
+    if (t.closest('#btnToggleEvening')) { state.settings.showEveningPeriods = !state.settings.showEveningPeriods; saveState(); renderAll(); return; }
+    if (t.closest('#btnAddCourseSchedule')) { openCourseModal(null); return; }
+
+    // Switches inside sheets (generic toggle)
+    const sw = t.closest('#swTaskDone, #swTaskImportant, #swNewImportant');
+    if (sw) { sw.classList.toggle('on'); return; }
+
+    // Task drawer
+    const togSub = t.closest('[data-toggle-sub]');
+    if (togSub && ui.drawerMode === 'task') {
+      syncTaskDraft();
+      const i = Number(togSub.dataset.toggleSub);
+      ui.drawerPayload.subtasks[i].done = !ui.drawerPayload.subtasks[i].done;
+      renderTaskDrawer();
+      return;
+    }
+    const delSub = t.closest('[data-del-sub]');
+    if (delSub && ui.drawerMode === 'task') {
+      syncTaskDraft();
+      ui.drawerPayload.subtasks.splice(Number(delSub.dataset.delSub), 1);
+      renderTaskDrawer();
+      return;
+    }
+    if (t.closest('#btnSaveTask') && ui.drawerMode === 'task') { saveTaskDrawer(); return; }
+    if (t.closest('#btnDelTask') && ui.drawerMode === 'task') {
+      const removed = state.tasks.find(x => x.id === ui.drawerPayload.id);
+      const removedIdx = state.tasks.findIndex(x => x.id === ui.drawerPayload.id);
+      state.tasks = state.tasks.filter(x => x.id !== ui.drawerPayload.id);
+      saveState();
+      closeDrawer();
+      renderAll(false);
+      if (removed) {
+        toast('已删除任务', '撤销', () => {
+          state.tasks.splice(Math.max(0, Math.min(removedIdx, state.tasks.length)), 0, removed);
+          saveState();
+          renderAll(false);
+        });
+      }
+      return;
+    }
+    if (t.closest('#btnDupNextWeek') && ui.drawerMode === 'task') {
+      syncTaskDraft();
+      const src = ui.drawerPayload;
+      let nextDue = src.dueDate;
+      const d = parseDate(src.dueDate);
+      if (d) { d.setDate(d.getDate() + 7); nextDue = isoOf(d); }
+      state.tasks.unshift({
+        id: uid('t'),
+        courseId: src.courseId,
+        title: (src.title || '').trim() || '未命名任务',
+        priority: src.priority,
+        status: 'todo',
+        dueDate: nextDue,
+        note: src.note || '',
+        subtasks: (src.subtasks || []).map(s => ({ id: uid('st'), text: s.text, done: false })),
+        createdAt: new Date().toISOString(),
+        completedAt: null
+      });
+      saveState();
+      closeDrawer();
+      renderAll();
+      toast('已复制到下周');
+      return;
+    }
+
+    // New task modal
+    if (t.closest('#btnCreateTask') && newTaskDraft) { createTaskFromModal(); return; }
+
+    // Course modal
+    const pickCol = t.closest('[data-pick-color]');
+    if (pickCol && courseDraft) {
+      syncCourseDraft();
+      courseDraft.color = pickCol.dataset.pickColor;
+      renderCourseModal(!courseDraft.id);
+      return;
+    }
+    if (t.closest('#btnAddSlot') && courseDraft) {
+      syncCourseDraft();
+      courseDraft.slots.push({ id: uid('s'), day: 1, start: 1, end: 2, location: '', weeks: '1-16' });
+      renderCourseModal(!courseDraft.id);
+      return;
+    }
+    const delSlot = t.closest('[data-del-slot]');
+    if (delSlot && courseDraft) {
+      syncCourseDraft();
+      courseDraft.slots.splice(Number(delSlot.dataset.delSlot), 1);
+      renderCourseModal(!courseDraft.id);
+      return;
+    }
+    if (t.closest('#btnSaveCourse') && courseDraft) {
+      syncCourseDraft();
+      if (!courseDraft.name) { toast('请输入课程名称'); return; }
+      if (!courseDraft.shortName) courseDraft.shortName = courseDraft.name.slice(0, 8);
+      if (courseDraft.id) {
+        const i = state.courses.findIndex(c => c.id === courseDraft.id);
+        if (i >= 0) state.courses[i] = courseDraft;
+      } else {
+        courseDraft.id = uid('c');
+        state.courses.push(courseDraft);
+      }
+      const savedId = courseDraft.id;
+      saveState();
+      closeModal();
+      renderAll();
+      if (ui.drawerMode === 'course' && ui.drawerPayload === savedId) openCourseDrawer(savedId);
+      return;
+    }
+    if (t.closest('#btnDelCourse') && courseDraft) {
+      if (!confirm(`删除「${courseDraft.name}」和它的所有任务？`)) return;
+      const id = courseDraft.id;
+      state.courses = state.courses.filter(c => c.id !== id);
+      state.tasks = state.tasks.filter(x => x.courseId !== id);
+      if (ui.selectedCourseId === id) ui.selectedCourseId = null;
+      saveState();
+      closeModal();
+      closeDrawer();
+      renderAll();
+      return;
+    }
+
+    // Settings modal
+    if (t.closest('#btnCancelModal')) { closeModal(); return; }
+    if (t.closest('#swStayTray')) {
+      hostInfo.stayInTray = !hostInfo.stayInTray;
+      state.settings.stayInTray = hostInfo.stayInTray;
+      t.closest('#swStayTray').classList.toggle('on', hostInfo.stayInTray);
+      if (hostInfo.desktopHost) apiPost('/api/window/stay-in-tray', { stayInTray: hostInfo.stayInTray });
+      saveState();
+      return;
+    }
+    if (t.closest('#btnTrayNow')) { closeModal(); apiPost('/api/window/tray', {}); return; }
+    if (t.closest('#btnBackupNow')) {
+      apiPost('/api/backup', {}).then(r => toast(r.ok ? '已备份' : '备份失败'));
+      return;
+    }
+    if (t.closest('#btnOpenDataDir')) { apiPost('/api/open-data-dir', {}); return; }
+    if (t.closest('#btnExportJson')) {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json;charset=utf-8' });
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = `课迹备份-${todayIso()}.json`;
+      a.click();
+      URL.revokeObjectURL(u);
+      toast('已导出');
+      return;
+    }
+    if (t.closest('#btnImportJson')) { document.getElementById('importFileInput').click(); return; }
+    if (t.closest('#btnResetDefaults')) {
+      if (!confirm('恢复初始课表和示例任务？当前数据会被覆盖。')) return;
+      state = DEFAULTS.createInitialState();
+      normalizeState();
+      applyTheme(state.settings.theme);
+      saveState();
+      closeModal();
+      renderAll();
+      return;
+    }
+    if (t.closest('#btnSaveSettings')) {
+      state.semester.name = document.getElementById('fSemName').value.trim() || '2026秋季';
+      state.semester.startDate = document.getElementById('fSemStart').value || '2026-09-07';
+      ui.viewWeek = getCurrentWeek();
+      saveState();
+      closeModal();
+      renderAll();
+      return;
+    }
+  }
+
+  function onBodySubmit(e) {
+    if (e.target.id === 'drawerQuickAdd' && ui.drawerMode === 'course') {
+      e.preventDefault();
+      const inp = document.getElementById('drawerQuickTitle');
+      const title = (inp.value || '').trim();
+      if (!title) return;
+      state.tasks.unshift({
+        id: uid('t'),
+        courseId: ui.drawerPayload,
+        title,
+        priority: 'medium',
+        status: 'todo',
+        dueDate: todayIso(),
+        note: '',
+        subtasks: [],
+        createdAt: new Date().toISOString(),
+        completedAt: null
+      });
+      saveState();
+      renderAll();
+      openCourseDrawer(ui.drawerPayload);
+      const next = document.getElementById('drawerQuickTitle');
+      if (next) next.focus();
+    }
+  }
+
+  function onKeydown(e) {
+    const active = document.activeElement;
+    if (e.key === 'Enter' && active && active.id === 'fNewSub') { e.preventDefault(); addSubtask(); return; }
+    if (e.key === 'Enter' && active && active.id === 'fNewExamPlan') { e.preventDefault(); addExamPlanItem(); return; }
+    if (e.key === 'Enter' && active && active.id === 'fNewTitle') { e.preventDefault(); createTaskFromModal(); return; }
+    if (e.key === 'Escape') {
+      if (!document.getElementById('modalDialog').classList.contains('hidden')) closeModal();
+      else if (!document.getElementById('drawer').classList.contains('hidden')) closeDrawer();
+      else if (ui.searchQuery) {
+        ui.searchQuery = '';
+        document.getElementById('searchInput').value = '';
+        renderAll();
+      }
+      return;
+    }
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod) return;
+    const k = e.key.toLowerCase();
+    if (k === 'k') { e.preventDefault(); document.getElementById('searchInput').focus(); }
+    else if (k === 'n') { e.preventDefault(); openNewTaskModal(null); }
+    else if (k === 'm') { e.preventDefault(); toggleCompact(); }
+  }
+
+  // =========================================================================
+  // Liquid Glass Fluid Parallax & Optical Rim Engine (Zero Idle CPU)
+  // =========================================================================
+  function initLiquidInteraction() {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    const SELECTOR = '.circle-btn:not(.circle-sm), .pill-btn, .stepper, .search-pill, .fab, .class-card, .tt-block';
+    const tracked = new Map();
+    let currentEl = null;
+    let rafId = null;
+
+    function getState(el) {
+      let s = tracked.get(el);
+      if (!s) {
+        const r = el.getBoundingClientRect();
+        s = {
+          x: r.width * 0.5, y: r.height * 0.5,
+          tx: r.width * 0.5, ty: r.height * 0.5,
+          nx: 0, ny: 0, tnx: 0, tny: 0,
+          a: 0, ta: 0
+        };
+        tracked.set(el, s);
+      }
+      return s;
+    }
+
+    function ensureLoop() {
+      if (!rafId) rafId = requestAnimationFrame(step);
+    }
+
+    function step() {
+      let active = false;
+      for (const [el, s] of tracked.entries()) {
+        if (!el.isConnected) { tracked.delete(el); continue; }
+        s.x += (s.tx - s.x) * 0.20;
+        s.y += (s.ty - s.y) * 0.20;
+        s.nx += (s.tnx - s.nx) * 0.18;
+        s.ny += (s.tny - s.ny) * 0.18;
+        s.a += (s.ta - s.a) * 0.16;
+
+        el.style.setProperty('--lg-x', `${Math.round(s.x)}px`);
+        el.style.setProperty('--lg-y', `${Math.round(s.y)}px`);
+        el.style.setProperty('--lg-a', s.a.toFixed(3));
+
+        const isFab = el.classList.contains('fab');
+        const isCircle = el.classList.contains('circle-btn');
+        const isCard = el.classList.contains('class-card') || el.classList.contains('tt-block');
+
+        if (isFab || isCircle) {
+          const pull = isFab ? 2.6 : 1.5;
+          const icoPull = isFab ? 2.2 : 1.3;
+          el.style.setProperty('--mag-x', `${Math.round(s.nx * pull)}px`);
+          el.style.setProperty('--mag-y', `${Math.round(s.ny * pull)}px`);
+          el.style.setProperty('--ico-x', `${Math.round(s.nx * icoPull)}px`);
+          el.style.setProperty('--ico-y', `${Math.round(s.ny * icoPull)}px`);
+          if (isFab) {
+            el.style.setProperty('--sh-x', `${Math.round(-s.nx * 5)}px`);
+            el.style.setProperty('--sh-y', `${Math.round(10 - s.ny * 4)}px`);
+          }
+        } else if (isCard) {
+          el.style.setProperty('--ico-x', `${Math.round(s.nx * 2)}px`);
+          el.style.setProperty('--ico-y', `${Math.round(s.ny * 2)}px`);
+          el.style.setProperty('--sh-x', `${Math.round(-s.nx * 5)}px`);
+          el.style.setProperty('--sh-y', `${Math.round(6 - s.ny * 3)}px`);
+        }
+
+        const settled = Math.abs(s.tx - s.x) < 0.4 && Math.abs(s.ty - s.y) < 0.4
+          && Math.abs(s.tnx - s.nx) < 0.01 && Math.abs(s.tny - s.ny) < 0.01
+          && Math.abs(s.ta - s.a) < 0.01;
+
+        if (!settled) {
+          active = true;
+        } else if (s.ta === 0) {
+          el.classList.remove('lg-hot');
+          el.style.removeProperty('--lg-a');
+          el.style.removeProperty('--mag-x');
+          el.style.removeProperty('--mag-y');
+          el.style.removeProperty('--ico-x');
+          el.style.removeProperty('--ico-y');
+          el.style.removeProperty('--sh-x');
+          el.style.removeProperty('--sh-y');
+          tracked.delete(el);
+        }
+      }
+      rafId = active ? requestAnimationFrame(step) : null;
+    }
+
+    function release(el) {
+      if (!el) return;
+      const s = tracked.get(el);
+      if (s) {
+        s.ta = 0;
+        s.tnx = 0;
+        s.tny = 0;
+        ensureLoop();
+      }
+    }
+
+    document.addEventListener('pointermove', (e) => {
+      const hit = e.target.closest(SELECTOR);
+      if (hit !== currentEl) {
+        release(currentEl);
+        currentEl = hit;
+      }
+      if (!hit) return;
+      const r = hit.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) return;
+      const s = getState(hit);
+      s.tx = e.clientX - r.left;
+      s.ty = e.clientY - r.top;
+      s.tnx = Math.max(-1, Math.min(1, (s.tx / r.width - 0.5) * 2));
+      s.tny = Math.max(-1, Math.min(1, (s.ty / r.height - 0.5) * 2));
+      s.ta = 1;
+      hit.classList.add('lg-hot');
+      ensureLoop();
+    }, { passive: true });
+
+    document.addEventListener('pointerleave', () => {
+      release(currentEl);
+      currentEl = null;
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+      const hit = e.target.closest('.fab, .circle-btn:not(.circle-sm), .pill-btn, .class-card, .tt-block');
+      if (!hit) return;
+      const r = hit.getBoundingClientRect();
+      const wave = document.createElement('span');
+      wave.className = 'liquid-ripple';
+      const size = Math.max(r.width, r.height) * 0.9;
+      wave.style.width = `${Math.round(size)}px`;
+      wave.style.height = `${Math.round(size)}px`;
+      wave.style.left = `${Math.round(e.clientX - r.left)}px`;
+      wave.style.top = `${Math.round(e.clientY - r.top)}px`;
+      hit.appendChild(wave);
+      setTimeout(() => wave.remove(), 440);
+    }, { passive: true });
+  }
+
+  async function boot() {
+    await loadState();
+    applyTheme(state.settings.theme || 'light');
+    if (hostInfo.desktopHost && typeof state.settings.stayInTray === 'boolean') {
+      hostInfo.stayInTray = state.settings.stayInTray;
+      apiPost('/api/window/stay-in-tray', { stayInTray: hostInfo.stayInTray });
+    }
+    bindEvents();
+    initLiquidInteraction();
+    renderAll();
+  }
+
+  boot();
+})();
