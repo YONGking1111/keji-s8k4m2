@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 10;
+  const UI_VERSION = 11;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -1064,8 +1064,8 @@
       : Math.max(0.76, Math.min(1, rowH / 52));
     const narrowCol = isMobile && dayCount >= 7;
 
-    const pNumSize = isMobile ? +(8.5 + 3.0 * scale).toFixed(1) : +(10.5 + 2.0 * scale).toFixed(1);
-    const pTimeSize = isMobile ? +(7.0 + 1.8 * scale).toFixed(1) : +(8.5 + 1.5 * scale).toFixed(1);
+    const pNumSize = isMobile ? +(10.5 + 2.5 * scale).toFixed(1) : +(12.0 + 2.0 * scale).toFixed(1);
+    const pTimeSize = isMobile ? +(8.8 + 1.7 * scale).toFixed(1) : +(10.2 + 1.3 * scale).toFixed(1);
     const nameSize = isMobile
       ? +((narrowCol ? 7.8 : 8.8) + 2.8 * scale).toFixed(1)
       : +(10.2 + 2.3 * scale).toFixed(1);
@@ -1088,7 +1088,7 @@
     card.style.setProperty('--tt-block-inset', `${inset}px`);
     card.style.setProperty('--tt-block-rad', isMobile ? '7px' : '9px');
     card.style.setProperty('--tt-border-w', isMobile ? '2.5px' : '3px');
-    card.classList.toggle('tt-ultra-compact', isMobile && rowH < 25);
+    card.classList.toggle('tt-ultra-compact', isMobile && rowH < 21);
 
     card.querySelectorAll('.tt-block[data-slot-start]').forEach(el => {
       const s = Number(el.dataset.slotStart) || 1;
@@ -1116,7 +1116,7 @@
     const periods = periodsAll.slice(0, maxP);
     const isMobile = window.innerWidth <= 760;
     const rowH = isMobile ? (maxP > 10 ? 29 : 40) : (maxP > 10 ? 40 : 52);
-    const axisW = isMobile ? '30px' : '60px';
+    const axisW = isMobile ? '38px' : '66px';
     const cols = `${axisW} repeat(${days.length}, minmax(0, 1fr))`;
     const isDark = state.settings.theme === 'dark';
 
