@@ -3,7 +3,7 @@
 
   const DEFAULTS = window.COURSEFLOW_DEFAULTS;
   const DAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-  const UI_VERSION = 8;
+  const UI_VERSION = 9;
 
   const svg = (d, w) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w || 1.6}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICO = {
@@ -2811,6 +2811,7 @@
         bar.classList.add('is-scrubbing');
         pill.classList.remove('morph');
         pill.classList.add('scrubbing');
+        if (window.LiquidGlass) window.LiquidGlass.boost(pill, 1.9);
         applyHovered(hoveredIdx);
       }
       if (!dragging) return;
@@ -2858,6 +2859,7 @@
         try { if (bar.hasPointerCapture(pointerId)) bar.releasePointerCapture(pointerId); } catch {}
         bar.classList.remove('is-scrubbing');
         pill.classList.remove('scrubbing');
+        if (window.LiquidGlass) window.LiquidGlass.boost(pill, 1);
         pill.style.removeProperty('transform');
         tabs.forEach(btn => btn.classList.remove('scrub-hover'));
 
