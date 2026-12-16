@@ -85,43 +85,48 @@
     return `rgb(${f(r)}, ${f(g)}, ${f(b)})`;
   }
 
-  function isoOf(d) {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  // Timetable dates are campus calendar dates, shared across client time zones.
+  const CAMPUS_CLOCK = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  });
+  const DAY_MS = 86400000;
+
+  function campusClock(instant = new Date()) {
+    const p = Object.fromEntries(CAMPUS_CLOCK.formatToParts(instant).map(part => [part.type, part.value]));
+    return { iso: `${p.year}-${p.month}-${p.day}`, minutes: Number(p.hour) * 60 + Number(p.minute) };
   }
 
-  function todayIso() { return isoOf(new Date()); }
+  // Use UTC as a container for date-only calendar arithmetic, not as display time.
+  function isoOf(d) { return d.toISOString().slice(0, 10); }
+  function todayIso() { return campusClock().iso; }
 
   function parseDate(iso) {
-    if (!iso) return null;
-    const p = iso.split('-').map(Number);
-    if (p.length !== 3 || p.some(isNaN)) return null;
-    return new Date(p[0], p[1] - 1, p[2]);
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    const date = new Date(`${iso}T00:00:00Z`);
+    return Number.isNaN(date.getTime()) || isoOf(date) !== iso ? null : date;
   }
 
   function getTodayWeekday() {
-    const d = new Date().getDay();
-    return d === 0 ? 7 : d;
+    return parseDate(todayIso()).getUTCDay() || 7;
+  }
+
+  function semesterStart() {
+    return parseDate(state.semester.startDate) || parseDate('2026-09-07');
   }
 
   function getCurrentWeek() {
-    const start = parseDate(state.semester.startDate) || new Date(2026, 8, 7);
-    const now = new Date();
-    now.setHours(0, 0, 0, 0);
-    const wk = Math.floor((now - start) / 86400000 / 7) + 1;
+    const wk = Math.floor((parseDate(todayIso()) - semesterStart()) / (7 * DAY_MS)) + 1;
     return Math.max(1, Math.min(state.semester.totalWeeks || 20, wk));
   }
 
   function getWeekDates(weekNum) {
-    const start = parseDate(state.semester.startDate) || new Date(2026, 8, 7);
-    const mon = new Date(start.getTime());
-    mon.setDate(mon.getDate() + (weekNum - 1) * 7);
-    const out = [];
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(mon.getTime());
-      d.setDate(mon.getDate() + i);
-      out.push({ day: i + 1, month: d.getMonth() + 1, dayOfMonth: d.getDate(), isToday: isoOf(d) === todayIso() });
-    }
-    return out;
+    const start = semesterStart().getTime();
+    const today = todayIso();
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(start + ((weekNum - 1) * 7 + i) * DAY_MS);
+      return { day: i + 1, month: d.getUTCMonth() + 1, dayOfMonth: d.getUTCDate(), isToday: isoOf(d) === today };
+    });
   }
 
   function isSlotInWeek(slot, wk) {
@@ -145,10 +150,7 @@
     return (h || 0) * 60 + (m || 0);
   }
 
-  function nowMinutes() {
-    const n = new Date();
-    return n.getHours() * 60 + n.getMinutes();
-  }
+  function nowMinutes() { return campusClock().minutes; }
 
   function getPeriod(num) {
     return (state.periods || DEFAULTS.PERIODS).find(p => p.num === Number(num)) || { num, start: '08:00', end: '08:45' };
@@ -172,13 +174,13 @@
     if (!task.dueDate) return { text: '', cls: '', sort: 999999 };
     const due = parseDate(task.dueDate);
     if (!due) return { text: '', cls: '', sort: 999999 };
-    const diff = Math.round((due - parseDate(todayIso())) / 86400000);
-    if (task.status === 'done') return { text: `${due.getMonth() + 1}月${due.getDate()}日`, cls: '', sort: diff };
+    const diff = Math.round((due - parseDate(todayIso())) / DAY_MS);
+    if (task.status === 'done') return { text: `${due.getUTCMonth() + 1}月${due.getUTCDate()}日`, cls: '', sort: diff };
     if (diff < 0) return { text: `逾期 ${Math.abs(diff)} 天`, cls: 'overdue', sort: diff };
     if (diff === 0) return { text: '今天', cls: 'soon', sort: 0 };
     if (diff === 1) return { text: '明天', cls: 'soon', sort: 1 };
     if (diff === 2) return { text: '后天', cls: '', sort: 2 };
-    return { text: `${due.getMonth() + 1}月${due.getDate()}日`, cls: '', sort: diff };
+    return { text: `${due.getUTCMonth() + 1}月${due.getUTCDate()}日`, cls: '', sort: diff };
   }
 
   function getDayClasses(dayNum, wk) {
@@ -375,23 +377,25 @@
   function renderHero() {
     const pending = state.tasks.filter(t => t.status !== 'done').length;
     const done = state.tasks.length - pending;
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = now.getMonth();
-    const days = new Date(y, m + 1, 0).getDate();
+    const now = parseDate(todayIso());
+    const y = now.getUTCFullYear();
+    const m = now.getUTCMonth();
+    const days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
     const counts = {};
     for (const t of state.tasks) {
       if (!t.completedAt) continue;
-      const d = new Date(t.completedAt);
-      if (d.getFullYear() === y && d.getMonth() === m) counts[d.getDate()] = (counts[d.getDate()] || 0) + 1;
+      const completed = new Date(t.completedAt);
+      if (Number.isNaN(completed.getTime())) continue;
+      const d = parseDate(campusClock(completed).iso);
+      if (d.getUTCFullYear() === y && d.getUTCMonth() === m) counts[d.getUTCDate()] = (counts[d.getUTCDate()] || 0) + 1;
     }
     let dots = '';
     for (let day = 1; day <= days; day++) {
       const c = counts[day] || 0;
       let cls = 'heat-dot';
-      if (day > now.getDate()) cls += ' future';
+      if (day > now.getUTCDate()) cls += ' future';
       else if (c) cls += ` l${Math.min(3, c)}`;
-      if (day === now.getDate()) cls += ' today';
+      if (day === now.getUTCDate()) cls += ' today';
       dots += `<span class="${cls}" title="${m + 1}月${day}日 完成 ${c} 项"></span>`;
     }
     return `
@@ -942,20 +946,20 @@
   function getExamWeekday(iso) {
     const d = parseDate(iso);
     if (!d) return '';
-    const w = d.getDay();
+    const w = d.getUTCDay();
     return DAY_NAMES[w === 0 ? 7 : w];
   }
 
   function formatExamDateShort(iso) {
     const d = parseDate(iso);
     if (!d) return iso || '';
-    return `${String(d.getMonth() + 1).padStart(2, '0')}月${String(d.getDate()).padStart(2, '0')}日`;
+    return `${String(d.getUTCMonth() + 1).padStart(2, '0')}月${String(d.getUTCDate()).padStart(2, '0')}日`;
   }
 
   function getExamCountdown(ex) {
     const d = parseDate(ex.date);
     if (!d) return { text: '', cls: '', diff: 9999 };
-    const diff = Math.round((d - parseDate(todayIso())) / 86400000);
+    const diff = Math.round((d - parseDate(todayIso())) / DAY_MS);
     if (diff < 0) return { text: '已结束', cls: '', diff };
     if (diff === 0) return { text: '今天', cls: 'today', diff: 0 };
     if (diff === 1) return { text: '明天', cls: 'today', diff: 1 };
@@ -1515,9 +1519,11 @@
     const diff = Math.round((Date.now() - d.getTime()) / 60000);
     if (diff < 1) return '刚刚';
     if (diff < 60) return `${diff} 分钟前`;
-    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    if (isoOf(d) === todayIso()) return `今天 ${hm}`;
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+    const local = campusClock(d);
+    const hm = `${String(Math.floor(local.minutes / 60)).padStart(2, '0')}:${String(local.minutes % 60).padStart(2, '0')}`;
+    if (local.iso === todayIso()) return `今天 ${hm}`;
+    const day = parseDate(local.iso);
+    return `${day.getUTCMonth() + 1}月${day.getUTCDate()}日 ${hm}`;
   }
 
   function autosizeField(el) {
@@ -2592,7 +2598,7 @@
       const src = ui.drawerPayload;
       let nextDue = src.dueDate;
       const d = parseDate(src.dueDate);
-      if (d) { d.setDate(d.getDate() + 7); nextDue = isoOf(d); }
+      if (d) { d.setUTCDate(d.getUTCDate() + 7); nextDue = isoOf(d); }
       state.tasks.unshift({
         id: uid('t'),
         courseId: src.courseId,
