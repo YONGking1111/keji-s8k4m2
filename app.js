@@ -449,7 +449,7 @@
     }).join('');
 
     let title = '全部任务';
-    if (ui.searchQuery) title = '搜索结果';
+    if (ui.searchQuery || ui.mobileSearchOpen) title = '搜索';
     else if (ui.view === 'schedule') title = '一周课表';
     else if (ui.view === 'exams') title = '考试安排';
     else if (ui.selectedCourseId) title = (getCourse(ui.selectedCourseId) || {}).name || '全部任务';
@@ -533,7 +533,7 @@
     document.body.classList.toggle('compact-mode', ui.isCompact);
     document.body.classList.toggle('sidebar-hidden', ui.sidebarHidden);
     document.body.classList.toggle('mobile-side-open', ui.mobileSideOpen);
-    document.body.classList.toggle('view-schedule', ui.view === 'schedule' && !ui.searchQuery);
+    document.body.classList.toggle('view-schedule', ui.view === 'schedule' && !ui.searchQuery && !ui.mobileSearchOpen);
     document.body.classList.toggle('mobile-searching', ui.mobileSearchOpen);
     const sbd = document.getElementById('sideBackdrop');
     if (sbd) {
@@ -643,9 +643,10 @@
   function renderAll(animateView) {
     renderChrome();
     const vp = document.getElementById('viewport');
-    if (ui.view === 'schedule' && !ui.searchQuery) {
+    const searching = ui.searchQuery || ui.mobileSearchOpen;
+    if (ui.view === 'schedule' && !searching) {
       vp.innerHTML = renderScheduleView();
-    } else if (ui.view === 'exams' && !ui.searchQuery) {
+    } else if (ui.view === 'exams' && !searching) {
       vp.innerHTML = renderExamsView();
     } else {
       vp.innerHTML = renderTasksView();
@@ -672,7 +673,7 @@
       if (tb) tb.classList.remove('scrolled');
     }
     syncSegmentedThumb(vp.querySelector('.segmented'), 'main');
-    if (ui.view === 'schedule' && !ui.searchQuery) {
+    if (ui.view === 'schedule' && !searching) {
       fitTimetableToViewport();
     }
   }
@@ -849,6 +850,9 @@
     const course = ui.selectedCourseId && !ui.searchQuery ? getCourse(ui.selectedCourseId) : null;
     const scope = course ? state.tasks.filter(t => t.courseId === course.id) : state.tasks;
     const q = ui.searchQuery.trim().toLowerCase();
+    if (ui.mobileSearchOpen && !q) {
+      return '<div class="content search-results"><div class="empty">搜索任务、课程、考试和笔记</div></div>';
+    }
     const list = filterTasks(scope, q ? 'all' : ui.taskTab);
     const hasSamples = state.tasks.some(t => t.isSample);
 
@@ -1080,7 +1084,8 @@
     const head = card.querySelector('.tt-head');
     const headH = head ? head.getBoundingClientRect().height : (isMobile ? 40 : 52);
     const cardTop = card.getBoundingClientRect().top;
-    const vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight || 740;
+    const visualHeight = window.visualViewport?.height;
+    const vh = visualHeight && window.innerHeight - visualHeight <= 100 ? visualHeight : window.innerHeight || 740;
 
     let bottomReserve = isMobile ? 88 : 84;
     if (isMobile) {
@@ -1621,7 +1626,7 @@
     ui.drawerPayload = null;
     ui.noteCourseId = courseId !== undefined ? courseId : (ui.selectedCourseId || getLiveCourseId() || null);
     // Textareas inside display:none have zero scrollHeight. Measure only once visible.
-    showDrawer();
+    showDrawer(!targetId);
     renderNotesDrawer();
     const container = document.getElementById('drawerBody');
     const target = targetId && [...container.querySelectorAll('.note-edit')].find(el => el.dataset.noteId === targetId);
@@ -1749,7 +1754,17 @@
     showDrawer();
   }
 
-  function showDrawer() {
+  // iOS opens the keyboard only during the tap that requested focus. Lay out the
+  // sheet at its final position before that focus, not at the off-screen start
+  // of its slide animation.
+  function finishSheetOpening(sheet, focusOnOpen) {
+    if (!focusOnOpen || window.innerWidth > 760) return;
+    sheet.classList.add('focus-opening');
+    void sheet.offsetHeight;
+    requestAnimationFrame(() => sheet.classList.remove('focus-opening'));
+  }
+
+  function showDrawer(focusOnOpen = false) {
     drawerAnimToken++;
     const bd = document.getElementById('drawerBackdrop');
     const dr = document.getElementById('drawer');
@@ -1766,6 +1781,7 @@
     void dr.offsetWidth;
     bd.classList.add('open');
     dr.classList.add('open');
+    finishSheetOpening(dr, focusOnOpen);
   }
 
   function closeDrawer() {
@@ -1795,7 +1811,7 @@
   // =========================================================================
   // Modals: new task, course editor, settings
   // =========================================================================
-  function showModal() {
+  function showModal(focusOnOpen = false) {
     modalAnimToken++;
     const bd = document.getElementById('modalBackdrop');
     const md = document.getElementById('modalDialog');
@@ -1811,6 +1827,7 @@
     void md.offsetWidth;
     bd.classList.add('open');
     md.classList.add('open');
+    finishSheetOpening(md, focusOnOpen);
   }
 
   function closeModal() {
@@ -1874,7 +1891,7 @@
       <button class="btn-secondary" id="btnCancelModal">取消</button>
       <button class="btn-accent" id="btnCreateTask">添加</button>
     `;
-    showModal();
+    showModal(true);
     document.getElementById('fNewTitle').focus({ preventScroll: true });
   }
 
@@ -2298,7 +2315,7 @@
         e.preventDefault();
         clearSearch(true);
         renderAll(false);
-        mobileSearchInput.focus();
+        mobileSearchInput.focus({ preventScroll: true });
       });
     }
     const closeMobSearch = document.getElementById('btnCloseMobileSearch');
@@ -2470,19 +2487,91 @@
     });
 
     let resizeTimer = null;
+    let layoutWidth = window.innerWidth;
     window.addEventListener('resize', () => {
       if (ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
+      // iOS can dispatch window.resize alongside the keyboard. Don't replace
+      // the DOM under the tap, or reset the user's page for a height-only change.
+      if (layoutWidth === window.innerWidth) return;
+      layoutWidth = window.innerWidth;
+      if (layoutWidth > 760) ui.mobileSearchOpen = false;
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(renderAll, 120);
     });
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => {
-        if (ui.view === 'schedule' && !ui.searchQuery) fitTimetableToViewport();
-      });
-    }
-
+    bindMobileKeyboard();
     bindWeekSwipe(viewportEl);
     bindCampusClock();
+  }
+
+  function bindMobileKeyboard() {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const root = document.documentElement;
+    let frame = 0;
+    let settleTimers = [];
+    let previous = { open: false, top: 0, bottom: 0, height: 0, field: null };
+
+    function sync() {
+      frame = 0;
+      const active = document.activeElement;
+      const field = active?.matches('textarea:not([readonly]), input:is([type="text"], [type="search"], [type="number"]):not([readonly])')
+        && active.closest('.drawer.open, .modal.open, #iosSearchTray:not(.hidden)') ? active : null;
+      const layoutHeight = root.clientHeight || window.innerHeight;
+      const height = Math.floor(viewport.height);
+      const removed = layoutHeight - height;
+      // Safari keeps fixed elements in the layout viewport when its keyboard
+      // shrinks or pans the visual viewport. A pan can make the bottom gap zero
+      // even with the keyboard up. Use height loss to detect, bottom gap to move.
+      const open = window.innerWidth <= 760 && Math.abs(viewport.scale - 1) < 0.025
+        && height > 0 && removed > (previous.open ? 75 : 100)
+        && (Boolean(field) || previous.open);
+      const top = open ? Math.max(0, Math.ceil(viewport.offsetTop)) : 0;
+      const bottom = open ? Math.max(0, Math.ceil(layoutHeight - top - viewport.height)) : 0;
+      if (open) {
+        if (height !== previous.height) root.style.setProperty('--keyboard-view-height', `${height}px`);
+        if (bottom !== previous.bottom || !previous.open) root.style.setProperty('--keyboard-bottom', `${bottom}px`);
+        if (top !== previous.top || !previous.open) root.style.setProperty('--keyboard-top', `${top}px`);
+        if (!previous.open) root.classList.add('keyboard-open');
+        const scroller = field?.closest('.drawer-body, .modal-body');
+        if (scroller && (previous.field !== field || previous.height !== height || previous.bottom !== bottom)) {
+          // Scroll the form only; scrollIntoView would also pan the Safari page.
+          const region = scroller.getBoundingClientRect();
+          const rect = field.getBoundingClientRect();
+          if (region.height > 20) {
+            const tooHigh = rect.top - region.top - 8;
+            const tooLow = rect.bottom - region.bottom + 8;
+            if (tooHigh < 0 && tooLow <= 0) scroller.scrollTop += tooHigh;
+            else if (tooLow > 0 && tooHigh >= 0) scroller.scrollTop += Math.min(tooLow, tooHigh);
+          }
+        }
+      } else if (previous.open) {
+        root.classList.remove('keyboard-open');
+        root.style.removeProperty('--keyboard-view-height');
+        root.style.removeProperty('--keyboard-bottom');
+        root.style.removeProperty('--keyboard-top');
+      }
+      previous = { open, top, bottom, height, field };
+    }
+
+    function queue() {
+      if (!frame) frame = requestAnimationFrame(sync);
+    }
+
+    function settle() {
+      queue();
+      settleTimers.forEach(clearTimeout);
+      // Some WebKit builds report final offsetTop only after the keyboard animates.
+      settleTimers = window.innerWidth <= 760 ? [80, 220, 380, 550].map(ms => setTimeout(queue, ms)) : [];
+    }
+
+    viewport.addEventListener('resize', queue, { passive: true });
+    viewport.addEventListener('scroll', queue, { passive: true });
+    viewport.addEventListener('scrollend', queue, { passive: true });
+    window.addEventListener('resize', settle, { passive: true });
+    window.addEventListener('pageshow', settle);
+    document.addEventListener('visibilitychange', settle);
+    document.addEventListener('focusin', settle);
+    document.addEventListener('focusout', settle);
   }
 
   function bindWeekSwipe(viewport) {
@@ -2925,6 +3014,7 @@
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && active && active.id === 'fNoteInput') { e.preventDefault(); saveNoteFromComposer(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewSub') { e.preventDefault(); addSubtask(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewExamPlan') { e.preventDefault(); addExamPlanItem(); return; }
+    if (e.key === 'Enter' && active?.id === 'mobileSearchInput') { e.preventDefault(); active.blur(); return; }
     if (e.key === 'Enter' && active && active.id === 'fNewTitle') { e.preventDefault(); createTaskFromModal(); return; }
     if (e.key === 'Escape') {
       if (document.getElementById('modalDialog').classList.contains('open')) closeModal();
@@ -3149,8 +3239,8 @@
         renderAll();
       } else {
         ui.mobileSearchOpen = true;
-        renderChrome();
-        mobileSearchInput.focus();
+        renderAll(true);
+        mobileSearchInput.focus({ preventScroll: true });
       }
       return;
     }

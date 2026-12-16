@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png?v=12" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icon-180.png?v=12" />
   <link rel="manifest" href="./manifest.json?v=13" />
-  <link rel="stylesheet" href="./styles.css?v=15" />
+  <link rel="stylesheet" href="./styles.css?v=16" />
 </head>
 <body>
   <!-- Physical opaque DOM cap for iOS 26 standalone PWA status bar sampler (prevents system top-edge blur) -->
@@ -120,6 +120,18 @@
         </div>
       </div>
 
+      <!-- Mobile search, below the safe-area navigation bar -->
+      <div class="ios-search-tray mobile-only hidden" id="iosSearchTray">
+        <label class="ios-glass-search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input type="search" id="mobileSearchInput" placeholder="搜任务、课名、教室、笔记…" aria-label="搜索任务、课程、考试和笔记" autocomplete="off" enterkeyhint="search" />
+          <button class="clear-btn hidden" id="btnClearMobileSearch" type="button" title="清除">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M16 8l-8 8M8 8l8 8"/></svg>
+          </button>
+        </label>
+        <button class="ios-search-cancel" id="btnCloseMobileSearch" type="button">取消</button>
+      </div>
+
       <main class="viewport" id="viewport"></main>
 
       <!-- Desktop Floating Search + FAB Dock -->
@@ -141,18 +153,6 @@
 
       <!-- Mobile Apple Music / iOS 26 Floating Liquid Glass Dock -->
       <div class="ios-bottom-chrome mobile-only" id="iosBottomChrome">
-        <!-- Expandable Liquid Glass Search Bar (slides open above tab capsule when Search is tapped) -->
-        <div class="ios-search-tray hidden" id="iosSearchTray">
-          <label class="ios-glass-search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
-            <input type="search" id="mobileSearchInput" placeholder="搜任务、课名、教室、笔记…" aria-label="搜索任务、课程、考试和笔记" autocomplete="off" />
-            <button class="clear-btn hidden" id="btnClearMobileSearch" type="button" title="清除">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M16 8l-8 8M8 8l8 8"/></svg>
-            </button>
-          </label>
-          <button class="ios-search-cancel" id="btnCloseMobileSearch" type="button">完成</button>
-        </div>
-
         <div class="ios-tabbar-row">
           <!-- Detached Floating Liquid Glass Tab Capsule (Apple Music iOS 26 style) -->
           <nav class="ios-tabbar" id="iosTabbar" aria-label="底部导航">
@@ -218,7 +218,7 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <script src="./data-default.js?v=13"></script>
-  <script src="./app.js?v=15"></script>
+  <script src="./app.js?v=16"></script>
   <script src="./glass.js?v=13"></script>
 </body>
 </html>
